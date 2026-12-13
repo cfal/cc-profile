@@ -141,7 +141,7 @@ ccp claude auth status
 ccp codex login status
 ```
 
-`ccp` sends argv and cwd over a private Unix socket, applies an allowlisted environment patch, and runs the selected native tool in the same terminal. By default it does not print the selected profile. Set `CC_PROFILE_DEBUG=1` on the launcher to show the profile label and directory on stderr. Native output and launcher errors do not depend on this setting. If the server is unavailable, nothing launches. Remove conflicting inherited API-key, provider, or storage overrides rather than inadvertently charging another identity.
+For managed launches, `ccp` sends argv and cwd over a private Unix socket, applies an allowlisted environment patch, and runs the selected native tool in the same terminal. By default it does not print the selected profile. Set `CC_PROFILE_DEBUG=1` on the launcher to show the profile label and directory on stderr. Native output and launcher errors do not depend on this setting. Managed launches require a running daemon. Remove conflicting inherited API-key, provider, or storage overrides to avoid charging another identity.
 
 - **New:** select a profile using the configured routing mode. Claude receives an unused UUID before exec. Codex and Antigravity terminal sessions are discovered from saved filenames. Explicit Codex app-server and Antigravity ACP connections also record successful native start replies.
 - **Antigravity ACP:** A plain `agy acp` connection defers selection until the first new/load/resume request. Garcon can cold-reconnect by session ID without special launcher arguments. Before binding, `session/list` can browse enabled profiles on demand without advancing rotation. See [Antigravity setup and limits](antigravity.md).
@@ -167,14 +167,25 @@ Codex uses its own `exec --ephemeral` (or `e --ephemeral`) command. It accepts a
 
 The **Dashboard** shows account quotas first, then **Startup logs** with routing decisions, denials, observed IDs and reported exec failures. The logs do not track running processes or successful model calls. Full argv, prompts, tokens and proxy URLs are not logged. **Sessions** is a separately paginated, permanent mapping table, not a transcript viewer. Disabling a config blocks future admissions; it cannot revoke a delivered plan or stop an existing process.
 
+### Custom endpoints
+
+The launcher recognizes two ways to select an external endpoint before contacting `ccpd`. Use a complete HTTP or HTTPS URL with a host. Keep credentials out of the URL.
+
+- **Claude** accepts a valid HTTP or HTTPS `ANTHROPIC_BASE_URL`, optionally with `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY`. Unset the URL to return to managed subscription routing.
+- **Codex** accepts a matching pair of `--config` arguments on stdio `app-server` and `exec --ephemeral`. The `model_provider` string must name a custom provider other than `openai` and select the single entry in the inline `model_providers` table. That entry needs an HTTP or HTTPS `base_url` and `requires_openai_auth = false`. Garcon's optional `model_catalog_json` is supported. A catalog, API key, or `OPENAI_BASE_URL` alone cannot select this path. Native Codex 0.177.4 reads the built-in provider URL from the lowercase `openai_base_url` configuration key. CCP leaves that setting to native Codex. See [the design and offline authentication checks](CUSTOM_PROVIDER_ROUTING.md) for why Garcon uses a named provider.
+
+For these invocations, `ccp` runs the native program from PATH with the original arguments, caller's `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, and caller's proxy settings. This works without the daemon. No profile is selected, no rotation or quota checks run, and the launcher records no startups or session ownership. Native print persistence rules apply. `CC_PROFILE_DEBUG=1` reports the unmanaged launch without displaying the endpoint or credentials.
+
+Use a separate caller home for external sessions. Resume with the same home, endpoint and exact ID. The native CLI handles these resumes and CCP never retries against a managed account. Unset external settings to resume a managed chat. CCP's `--for-session` and `ccp login <profile-id>` remain managed. Unrelated identity and storage overrides still block a launch.
+
 ### Garcon executors
 
-Use CCP for subscription-backed chats. In the **executor** environment, point `CLAUDE_BINARY` and `GARCON_CODEX_CLI` at the absolute paths to the `claude` and `codex` executable links to `ccp`, not at bare `ccp` or a shell command. The genuine native executables must also be available to the launcher. Set a default account for each provider so that version and sign-in probes can run; their results describe that account, not the whole pool. Use the native binaries directly for Garcon endpoints that supply their own API key or base URL.
+In the **executor** environment, point `CLAUDE_BINARY` and `GARCON_CODEX_CLI` at the absolute paths to the `claude` and `codex` executable links to `ccp`, not at bare `ccp` or a shell command. The genuine native executables must also be available to the launcher. Set a default account for each provider so that version and sign-in probes can run. Their results describe that account. Garcon's Claude Anthropic Messages and Codex OpenAI-compatible Responses endpoints can use the same links as subscription chats. Garcon supplies the [custom endpoint](#custom-endpoints) on each launch. Leave executor-wide base URLs unset when mixing subscriptions and custom providers.
 
-Garcon integrations that access transcripts need the selected profile, not just a working executable:
+For managed subscriptions, Garcon's transcript access depends on the account CCP selects.
 
-- **Claude:** For bidirectional `--print` with `stream-json` input and output, a new `--session-id <uuid>` is reserved on the selected account. Garcon can reconnect with `--resume <uuid>`; ordinary one-shots remain nonpersistent. Garcon [constructs the native transcript path before launching Claude](https://github.com/cfal/garcon/blob/fd008f12ab4118668bacc33289823ff68c560560/server-agents/claude/src/agents/claude/execution.ts#L43-L66), so file-based history, usage and forks may miss a routed transcript even when reconnect works.
-- **Codex:** Garcon's stock [app-server command](https://github.com/cfal/garcon/blob/fd008f12ab4118668bacc33289823ff68c560560/server-agents/codex/src/agents/codex/app-server/client.ts#L327-L347) can start, resume or fork without a launcher-only flag. Garcon sends the thread ID after initialization; CCP selects the account then. Ephemeral background queries are also supported. Tools that scan a single filesystem home directly for usage history still see only that home.
+- **Claude:** For bidirectional `--print` with `stream-json` input and output, CCP reserves a new `--session-id <uuid>` on the selected account. Garcon can reconnect with `--resume <uuid>`. Ordinary one-shots remain nonpersistent. Garcon [constructs the native transcript path before launching Claude](https://github.com/cfal/garcon/blob/6005227c755bf3d08829458f872b4016593013e9/crates/garcon-agent-claude/src/execution.rs#L75-L100), so file-based history, usage and forks may miss a routed transcript even when reconnect works.
+- **Codex:** Garcon's stock [app-server command](https://github.com/cfal/garcon/blob/6005227c755bf3d08829458f872b4016593013e9/crates/garcon-agent-codex/src/app_server/client.rs#L798-L818) can start, resume or fork without a launcher-only flag. CCP selects the account when Garcon sends the thread ID after initialization. Ephemeral background queries are also supported. Tools that scan a single filesystem home directly for usage history still see only that home.
 
 ## Proxies and quota
 

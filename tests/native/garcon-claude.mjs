@@ -41,7 +41,7 @@ assert.deepEqual(calls, [{ sessionId: id }, { resumeSessionId: id }].map(selecto
   buildClaudeCLIArgs({ ...turn(''), streamJson: true, ...selector })));
 const discovery = new ClaudeSlashCommandDiscovery(config.binary, () => undefined, logger);
 assert.deepEqual((await discovery.discover(process.cwd())).map(c => c.name), ['fixture']);
-await assert.rejects(runSingleQuery('not run', {
+assert.equal((await runSingleQuery('external', {
   envOverrides: { ANTHROPIC_BASE_URL: 'https://fixture.invalid', ANTHROPIC_AUTH_TOKEN: 'fixture-only' },
-}, deps), /exited with code/);
+}, deps)).trim(), 'caller');
 console.log(JSON.stringify(id));

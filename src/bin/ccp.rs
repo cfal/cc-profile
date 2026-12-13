@@ -1,5 +1,5 @@
 use ccpd::{
-    invocation::{Intent, Invocation, classify},
+    invocation::{Intent, Invocation, classify, codex_external_endpoint, http_endpoint},
     native::{PROXIES, native_executable, profile_home_env, version_probe_reply},
     paths,
     protocol::{
@@ -50,7 +50,8 @@ const HELP: &str = "Usage: ccp <claude|codex|agy> [native arguments...]
 New chats follow the routing policy; exact resumes use their original config. No transfers,
 pickers or --last. Choose each provider's default account for maintenance commands in
 the ccpd web panel (default http://127.0.0.1:8743). If using CC_PROFILE_RUNTIME_PATH,
-set it for both launcher and daemon so they use the same ccpd.sock.";
+set it for both launcher and daemon so they use the same ccpd.sock.
+Claude base URLs and explicit Codex provider definitions use the caller's native home.";
 const CLAUDE_OVERRIDES: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
@@ -219,23 +220,34 @@ impl Strings {
         }
     }
 }
+
+const DIRECT_EXEC_PID: &str = "CCP_DIRECT_EXEC_PID";
+
 struct NativeExec {
     path: CString,
     args: Strings,
     vars: Strings,
 }
 impl NativeExec {
-    fn new(binary: &Path, tool: &str, argv: &[String], p: &Plan) -> Self {
+    fn new(binary: &Path, tool: &str, argv: &[String], plan: Option<&Plan>) -> Self {
         let mut env = env::vars_os().collect::<std::collections::BTreeMap<_, _>>();
         // A shell spawned by a pre-v2 chat can still carry the old hook ticket.
         for k in ["CCP_LAUNCH_ID", "CCP_OBSERVE_TICKET"] {
             env.remove(std::ffi::OsStr::new(k));
         }
-        for k in &p.env_unset {
-            env.remove(std::ffi::OsStr::new(k));
-        }
-        for (k, v) in &p.env_set {
-            env.insert(k.into(), v.into());
+        if let Some(p) = plan {
+            for k in &p.env_unset {
+                env.remove(std::ffi::OsStr::new(k));
+            }
+            for (k, v) in &p.env_set {
+                env.insert(k.into(), v.into());
+            }
+            env.remove(std::ffi::OsStr::new(DIRECT_EXEC_PID));
+        } else {
+            env.insert(
+                DIRECT_EXEC_PID.into(),
+                std::process::id().to_string().into(),
+            );
         }
         let vars: Vec<_> = env
             .into_iter()
@@ -268,6 +280,38 @@ impl NativeExec {
         io::Error::last_os_error()
     }
 }
+fn direct_endpoint(tool: &str, argv: &[String], cwd: &Path, overrides: &[String]) -> bool {
+    match tool {
+        "claude" => {
+            overrides.iter().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "ANTHROPIC_BASE_URL" | "ANTHROPIC_AUTH_TOKEN" | "ANTHROPIC_API_KEY"
+                )
+            }) && env::var("ANTHROPIC_BASE_URL").is_ok_and(|url| http_endpoint(&url))
+                && classify(tool, argv, cwd).is_ok()
+        }
+        "codex" => {
+            overrides.iter().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "OPENAI_BASE_URL" | "OPENAI_API_KEY" | "CODEX_API_KEY"
+                )
+            }) && codex_external_endpoint(argv, cwd)
+        }
+        _ => false,
+    }
+}
+
+fn exec_error(error: io::Error) -> ExitCode {
+    eprintln!("ccp: exec failed: {error}");
+    ExitCode::from(if error.raw_os_error() == Some(libc::ENOENT) {
+        127
+    } else {
+        126
+    })
+}
+
 async fn run() -> Result<ExitCode> {
     let mut args = env::args_os();
     let invoked = args.next();
@@ -353,6 +397,13 @@ async fn run() -> Result<ExitCode> {
         println!("{reply}");
         return Ok(ExitCode::SUCCESS);
     }
+    // exec preserves the PID even when PATH selects a different copy of CCP.
+    if env::var(DIRECT_EXEC_PID).is_ok_and(|pid| pid == std::process::id().to_string()) {
+        return Err(Error::bad(
+            "launcher_alias",
+            "Direct execution reached another CCP launcher. Check PATH for launcher copies.",
+        ));
+    }
     let binary = match native_executable(tool) {
         Ok(path) => path,
         Err(e) => {
@@ -378,6 +429,17 @@ async fn run() -> Result<ExitCode> {
         .map(|k| (*k).into())
         .collect();
     override_names.sort_unstable();
+    if login_profile.is_none() && direct_endpoint(tool, &argv, &cwd, &override_names) {
+        let binary = binary
+            .as_deref()
+            .ok_or_else(|| Error::bad("binary", "Native executable not found on PATH."))?;
+        if env::var_os("CC_PROFILE_DEBUG").as_deref() == Some("1".as_ref()) {
+            eprintln!("ccp: {tool} custom endpoint -> native (unmanaged)");
+        }
+        return Ok(exec_error(
+            NativeExec::new(binary, tool, &argv, None).exec(),
+        ));
+    }
     let req = Request {
         request_id: Uuid::new_v4().to_string(),
         ticket: paths::secret()?,
@@ -425,15 +487,10 @@ async fn run() -> Result<ExitCode> {
             }
         }
     }
-    let error = NativeExec::new(binary, tool, &plan.argv, &plan).exec();
+    let error = NativeExec::new(binary, tool, &plan.argv, Some(&plan)).exec();
     let errno = error.raw_os_error().unwrap_or(libc::EIO);
     record_failure(&req, errno).await;
-    eprintln!("ccp: exec failed: {error}");
-    Ok(ExitCode::from(if errno == libc::ENOENT {
-        127
-    } else {
-        126
-    }))
+    Ok(exec_error(error))
 }
 async fn launch(req: &Request, deadline: Instant) -> Result<Plan> {
     let deadline = if req.rotating_invocation().is_some() {

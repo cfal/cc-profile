@@ -65,6 +65,8 @@ That is all you need for one account. To try rotation, add and enable a second a
 
 **For editors and other clients:** configure the executable as `ccp` with arguments `["agy", "acp"]` or `["codex", "app-server"]` for the corresponding protocol. Clients that expect a provider-named executable can use a [launcher symlink on PATH](docs/reference.md#shells-and-automation). Leave the genuine provider binary installed; don't replace it with the symlink. See the [Garcon setup](docs/reference.md#garcon-executors) for executor settings and history limitations.
 
+**Custom providers** run directly in the caller's native home when you supply a Claude `ANTHROPIC_BASE_URL` or a [supported Codex provider definition](docs/reference.md#custom-endpoints). These launches skip account rotation and profile proxy settings. Keep the caller's home separate from managed accounts.
+
 ## Routing and quota
 
 - **New chats:** The default mode, **Earliest expiry, most quota remaining**, prefers the soonest known quota reset, then the most remaining quota on a tie. **Settings** also offers the opposite tie-break, most or least quota remaining, round robin, and highest priority. Quota modes use verified Codex limits, Claude’s reported account limits, or the relevant AgY model pool (Gemini by default). With only one enabled, present account for the provider, CCP launches it without checking quota. With multiple candidates, quota-based selection waits up to two minutes total for stale readings. [Routing rules](docs/reference.md#choosing-a-profile)
