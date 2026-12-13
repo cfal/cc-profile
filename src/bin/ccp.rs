@@ -220,6 +220,9 @@ impl Strings {
         }
     }
 }
+
+const DIRECT_EXEC_PID: &str = "CCP_DIRECT_EXEC_PID";
+
 struct NativeExec {
     path: CString,
     args: Strings,
@@ -239,6 +242,12 @@ impl NativeExec {
             for (k, v) in &p.env_set {
                 env.insert(k.into(), v.into());
             }
+            env.remove(std::ffi::OsStr::new(DIRECT_EXEC_PID));
+        } else {
+            env.insert(
+                DIRECT_EXEC_PID.into(),
+                std::process::id().to_string().into(),
+            );
         }
         let vars: Vec<_> = env
             .into_iter()
@@ -387,6 +396,13 @@ async fn run() -> Result<ExitCode> {
     {
         println!("{reply}");
         return Ok(ExitCode::SUCCESS);
+    }
+    // exec preserves the PID even when PATH selects a different copy of CCP.
+    if env::var(DIRECT_EXEC_PID).is_ok_and(|pid| pid == std::process::id().to_string()) {
+        return Err(Error::bad(
+            "launcher_alias",
+            "Direct execution reached another CCP launcher. Check PATH for launcher copies.",
+        ));
     }
     let binary = match native_executable(tool) {
         Ok(path) => path,
