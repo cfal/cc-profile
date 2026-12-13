@@ -603,16 +603,20 @@ pub fn launch(store: &Store, build: &Build, req: &Request) -> Result<Plan> {
     check_req(req)?;
     let fingerprint =
         digest(serde_json::to_vec(req).map_err(|_| Error::bad("bad_request", "Invalid request."))?);
-    let parsed = if req.login_profile.is_some() {
-        Ok(Invocation {
-            intent: Intent::Misc,
-            agy_pool: None,
-            agy_tui: false,
-            agy_text_stdin: false,
-            workspace: req.cwd.clone(),
-        })
+    let (parsed, rejected_option) = if req.login_profile.is_some() {
+        (
+            Ok(Invocation {
+                intent: Intent::Misc,
+                codex_mcp: None,
+                agy_pool: None,
+                agy_tui: false,
+                agy_text_stdin: false,
+                workspace: req.cwd.clone(),
+            }),
+            None,
+        )
     } else {
-        classify(&req.tool, &req.argv, &req.cwd)
+        crate::invocation::classify_for_log(&req.tool, &req.argv, &req.cwd)
     };
     // A slow profile filesystem must not hold the router's write transaction.
     let rollout = if req.tool == "codex"
@@ -681,9 +685,9 @@ pub fn launch(store: &Store, build: &Build, req: &Request) -> Result<Plan> {
             }
         };
         db.execute(
-            "INSERT INTO launches(request_id,tool,intent,state,reason,native_id,config_id,revision,workspace,digest,ticket_digest,created_ms)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            params![req.request_id,req.tool,intent,state,reason,id,config_id,revision,workspace,fingerprint,digest(&req.ticket),ms],
+            "INSERT INTO launches(request_id,tool,intent,state,reason,native_id,config_id,revision,workspace,digest,ticket_digest,created_ms,rejected_option)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![req.request_id,req.tool,intent,state,reason,id,config_id,revision,workspace,fingerprint,digest(&req.ticket),ms,rejected_option],
         )?;
         Ok(response)
     })?

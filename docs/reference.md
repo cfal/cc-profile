@@ -169,7 +169,11 @@ One-shots select a profile just like a new chat, use the caller's streams and re
 
 Codex uses its own `exec --ephemeral` (or `e --ephemeral`) command. It accepts a prompt or stdin. Put `--ephemeral` after `exec`; it cannot be combined with a resume. Plain `exec` sessions are discoverable if Codex saves them. Codex `-p` means `--profile`, not print; neither a native config-profile override nor a synthetic `--print` is supported.
 
-The **Dashboard** shows account quotas first, then **Startup logs** with routing decisions, denials, observed IDs and reported exec failures. The logs do not track running processes or successful model calls. Full argv, prompts, tokens and proxy URLs are not logged. **Sessions** is a separately paginated, permanent mapping table, not a transcript viewer. Disabling a config blocks future admissions; it cannot revoke a delivered plan or stop an existing process.
+Garcon Amp and Garcon Manager use these one-shot forms for native specialists. Claude accepts the launchers' safe mode, strict empty MCP configuration, absolute policy file and directory, and comma-separated tool lists. Send the prompt on stdin when using options that take a list. Each list takes a single argument.
+
+For Codex, set a **Default** account for the initial `codex mcp list --json` check. It does not advance rotation. The subsequent `exec --ephemeral` uses the configured routing mode. CCP accepts the launchers' feature switches, policy file, disabled skill and MCP entries, and reasoning effort before `exec`. For the full isolation request, CCP repeats the native server listing in the selected account and regenerates only the disabled server names. This keeps that account's servers disabled even when they differ from Default. A failed list stops the one-shot.
+
+The **Dashboard** shows account quotas first, then **Startup logs** with routing decisions, denials, observed IDs and reported exec failures. When CCP rejects a Claude or Codex option during parsing, the log shows a recognized flag name or the argument position, counting from one after the executable. The logs do not track running processes or successful model calls. Full argv, prompts, tokens and proxy URLs are not logged. **Sessions** is a separately paginated, permanent mapping table, not a transcript viewer. Disabling a config blocks future admissions; it cannot revoke a delivered plan or stop an existing process.
 
 ### Custom endpoints
 

@@ -900,6 +900,19 @@ class Panel(unittest.TestCase):
             expect(page.get_by_role("heading", name="Sign-in status")).to_be_visible()
             expect(page).to_have_url(f"http://127.0.0.1:{service.port}/#accounts?tool=codex&id={profile['id']}")
 
+    def test_unsupported_options_show_only_safe_hints(self):
+        service = self.start_service()
+        for args in (["claude", "-p", "--settings=private-value"],
+                     ["codex", "exec", "--ephemeral", "--private-flag"]):
+            self.assertNotEqual(service.cli(*args).returncode, 0)
+        with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
+            page = browser.new_page()
+            self.open_grant_page(page, service, "dashboard")
+            logs = page.get_by_role("region", name="Startup logs")
+            expect(logs.get_by_text("--settings", exact=True)).to_be_visible()
+            expect(logs.get_by_text("argument 3", exact=True)).to_be_visible()
+            expect(logs).not_to_contain_text("private")
+
     def test_log_filters_and_session_navigation(self):
         service = self.start_service()
         profile = service.account("claude", "Work" * 24)

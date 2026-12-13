@@ -36,7 +36,8 @@ pub fn codex_external_endpoint(args: &[String], cwd: &Path) -> bool {
         return false;
     }
     let mut endpoint = CodexEndpoint::default();
-    parse_invocation("codex", args, cwd, Some(&mut endpoint)).is_ok() && endpoint.selected()
+    parse_invocation("codex", args, cwd, Some(&mut endpoint), &mut None).is_ok()
+        && endpoint.selected()
 }
 
 #[derive(Default)]

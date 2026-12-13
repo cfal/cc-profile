@@ -587,6 +587,7 @@ async function logs(view, params, ver, enter) {
         ],
       ),
       el("div", { class: "caption" }, decisionLabels[row.reason] || simple(row.reason || "")),
+      row.rejected_option && code(row.rejected_option),
     );
     const det = ib("Startup details", "chevron-right", async () => {
       expanded = expanded === row.seq ? null : row.seq;

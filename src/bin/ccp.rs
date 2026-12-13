@@ -151,7 +151,8 @@ fn validate<'a>(plan: &'a Plan, req: &Request) -> Result<(&'a str, Option<Invoca
             return Err(invalid());
         }
         let stdio = req.tool == "codex" && req.argv.first().is_some_and(|s| s == "app-server");
-        if i.agy_text_stdin
+        if i.codex_mcp.is_some()
+            || i.agy_text_stdin
             || ((req.tool == "agy" || stdio)
                 && !matches!(i.intent, Intent::Misc | Intent::Print(_)))
         {
@@ -464,7 +465,7 @@ async fn run() -> Result<ExitCode> {
     {
         return acp::lazy::run(req).await;
     }
-    let plan = launch(&req, deadline).await?;
+    let mut plan = launch(&req, deadline).await?;
     let (home, managed) = validate(&plan, &req)?;
     let binary = req
         .binary
@@ -478,12 +479,24 @@ async fn run() -> Result<ExitCode> {
         }
         return result;
     }
-    if managed.is_some() {
-        match codex::run_stdio(binary, &req, &plan).await {
-            Ok(code) => return Ok(code),
-            Err(e) => {
-                record_failure(&req, libc::EIO).await;
-                return Err(e);
+    if let Some(invocation) = managed {
+        if let Some(mcp) = invocation.codex_mcp {
+            match codex::disabled_servers(binary, &plan, &invocation.workspace, &mcp.list_args)
+                .await
+            {
+                Ok(entry) => plan.argv[mcp.value_index] = entry,
+                Err(e) => {
+                    record_failure(&req, libc::EIO).await;
+                    return Err(e);
+                }
+            }
+        } else {
+            match codex::run_stdio(binary, &req, &plan).await {
+                Ok(code) => return Ok(code),
+                Err(e) => {
+                    record_failure(&req, libc::EIO).await;
+                    return Err(e);
+                }
             }
         }
     }

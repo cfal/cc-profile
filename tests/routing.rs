@@ -697,7 +697,7 @@ fn upgrading_v4_keeps_the_codex_owner_and_cursor_without_touching_native_hooks()
         )
         .unwrap();
         db.execute_batch(
-            "DROP TABLE settings; ALTER TABLE configs DROP COLUMN priority;
+            "ALTER TABLE launches DROP COLUMN rejected_option; DROP TABLE settings; ALTER TABLE configs DROP COLUMN priority;
             ALTER TABLE configs ADD COLUMN observer_stamp TEXT;
             CREATE TABLE installed_observers(config_id INTEGER PRIMARY KEY, command TEXT);
             PRAGMA user_version=4;",

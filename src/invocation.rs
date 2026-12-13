@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 mod endpoint;
+mod oneshot;
 use endpoint::CodexEndpoint;
 pub use endpoint::{codex_external_endpoint, http_endpoint};
+pub use oneshot::CodexMcp;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Intent {
@@ -42,6 +44,7 @@ impl Intent {
 }
 pub struct Invocation {
     pub intent: Intent,
+    pub codex_mcp: Option<CodexMcp>,
     pub agy_pool: Option<&'static str>,
     pub agy_tui: bool,
     pub agy_text_stdin: bool,
@@ -53,11 +56,12 @@ impl Invocation {
     }
 }
 pub fn codex_stdio_command(args: &[String]) -> Result<(Intent, Vec<String>)> {
-    parse_stdio(args, None)
+    parse_stdio(args, None, &mut None)
 }
 fn parse_stdio(
     args: &[String],
     mut endpoint: Option<&mut CodexEndpoint>,
+    option: &mut Option<usize>,
 ) -> Result<(Intent, Vec<String>)> {
     let mut it = args.iter().map(String::as_str);
     if it.next() != Some("app-server") {
@@ -67,6 +71,7 @@ fn parse_stdio(
     let mut intent = Intent::New;
     let mut stdio = false;
     while let Some(flag) = it.next() {
+        *option = Some(args.len() - it.len() - 1);
         match flag {
             "--stdio" if !stdio && endpoint.is_none() => stdio = true,
             "--listen=stdio://" if !stdio => {
@@ -95,6 +100,7 @@ fn parse_stdio(
             }
             _ => return Err(unsupported()),
         }
+        *option = None;
     }
     Ok((intent, argv))
 }
@@ -315,13 +321,62 @@ fn agy_terminal(args: &[String]) -> Result<(Intent, bool, Option<&'static str>)>
     ))
 }
 pub fn classify(tool: &str, args: &[String], cwd: &Path) -> Result<Invocation> {
-    parse_invocation(tool, args, cwd, None)
+    parse_invocation(tool, args, cwd, None, &mut None)
+}
+
+// On a parse failure, retain only a known option name or its one-based position.
+// An unknown option can itself contain prompt text, a URL or a secret.
+pub(crate) fn classify_for_log(
+    tool: &str,
+    args: &[String],
+    cwd: &Path,
+) -> (Result<Invocation>, Option<String>) {
+    let mut option = None;
+    let result = parse_invocation(tool, args, cwd, None, &mut option);
+    let hint = option.map(|index| {
+        let key = args[index].split('=').next().unwrap();
+        match key {
+            "-c"
+            | "--config"
+            | "--disable"
+            | "--enable"
+            | "--profile"
+            | "--settings"
+            | "--settings-file"
+            | "--session-id"
+            | "--resume"
+            | "--permission-prompts"
+            | "--permission-prompt-tool"
+            | "--safe-mode"
+            | "--strict-mcp-config"
+            | "--mcp-config"
+            | "--add-dir"
+            | "--append-system-prompt-file"
+            | "--tools"
+            | "--allowed-tools"
+            | "--disallowed-tools"
+            | "--model"
+            | "--effort"
+            | "--autocompact"
+            | "--listen"
+            | "--sandbox"
+            | "--ask-for-approval"
+            | "--cd"
+            | "--ephemeral"
+            | "--print"
+            | "--input-format"
+            | "--output-format" => key.to_owned(),
+            _ => format!("argument {}", index + 1),
+        }
+    });
+    (result, hint)
 }
 fn parse_invocation(
     tool: &str,
     args: &[String],
     cwd: &Path,
     mut endpoint: Option<&mut CodexEndpoint>,
+    option: &mut Option<usize>,
 ) -> Result<Invocation> {
     if tool == "agy" {
         let (intent, agy_tui, agy_text_stdin, agy_pool) = if matches!(args, [a] if matches!(a.as_str(), "--version" | "--help" | "models"))
@@ -351,6 +406,7 @@ fn parse_invocation(
         };
         return Ok(Invocation {
             intent,
+            codex_mcp: None,
             agy_pool,
             agy_tui,
             agy_text_stdin,
@@ -363,7 +419,8 @@ fn parse_invocation(
         && !matches!(args.get(1).map(String::as_str), Some("--help" | "-h"))
     {
         return Ok(Invocation {
-            intent: parse_stdio(args, endpoint)?.0,
+            intent: parse_stdio(args, endpoint, option)?.0,
+            codex_mcp: None,
             agy_pool: None,
             agy_tui: false,
             agy_text_stdin: false,
@@ -382,10 +439,13 @@ fn parse_invocation(
     let mut permission_stdio = false;
     let mut help = false;
     let mut print_mode = false;
+    let mut print_only = false;
+    let mut variadic = false;
     let mut no_persistence = false;
     let mut autocompact = false;
     let mut ephemeral = false;
     let mut exec_config = false;
+    let mut codex = oneshot::CodexOptions::default();
     let mut tui_only = false;
     let mut it = args.iter().peekable();
     let positional = |arg: &str| !arg.starts_with('-') || arg == "-";
@@ -402,10 +462,9 @@ fn parse_invocation(
         let (key, inline) = arg
             .split_once('=')
             .map_or((arg, None), |(k, v)| (k, Some(v)));
-        tui_only |= matches!(
-            key,
-            "--no-alt-screen" | "--no-daemon" | "--search" | "-a" | "--ask-for-approval"
-        );
+        let option_index = args.len() - it.len() - 1;
+        *option = Some(option_index);
+        tui_only |= matches!(key, "--no-alt-screen" | "--no-daemon" | "--search");
         let mut value = || {
             inline
                 .or_else(|| it.next().map(String::as_str))
@@ -449,6 +508,33 @@ fn parse_invocation(
                 if s.is_empty() || (s.starts_with('-') && inline.is_none()) {
                     return Err(unsupported());
                 }
+            }
+            (false, "-c" | "--config") if words.is_empty() && endpoint.is_none() => {
+                if inline.is_some() || !codex.add_config(value()?, option_index + 1) {
+                    return Err(unsupported());
+                }
+                exec_config = true;
+            }
+            (false, "--enable" | "--disable") if endpoint.is_none() => {
+                if !codex.add_feature(key, value()?) {
+                    return Err(unsupported());
+                }
+                match words.as_slice() {
+                    [] => exec_config = true,
+                    [("mcp", true), ("list", true)]
+                        if matches!(
+                            args, [mcp, list, json, ..] if mcp == "mcp" && list == "list" && json == "--json"
+                        ) => {}
+                    _ => return Err(unsupported()),
+                }
+            }
+            (false, "-a" | "--ask-for-approval") => {
+                let policy = value()?;
+                if policy.starts_with('-') && inline.is_none() {
+                    return Err(unsupported());
+                }
+                // Codex accepts this global option before exec, not after it.
+                tui_only |= !words.is_empty() || policy != "never" || endpoint.is_some();
             }
             (false, "--config") if matches!(words.first(), Some(("exec" | "e", true))) => {
                 let entry = value()?;
@@ -516,6 +602,24 @@ fn parse_invocation(
                     return Err(unsupported());
                 }
             }
+            (true, "--safe-mode" | "--strict-mcp-config") if inline.is_none() => {
+                print_only = true;
+            }
+            (
+                true,
+                "--append-system-prompt-file"
+                | "--mcp-config"
+                | "--add-dir"
+                | "--tools"
+                | "--allowed-tools"
+                | "--disallowed-tools",
+            ) => {
+                if !oneshot::claude_value(key, value()?) {
+                    return Err(unsupported());
+                }
+                print_only = true;
+                variadic |= key != "--append-system-prompt-file";
+            }
             (true, "--permission-prompts") => {
                 if !matches!(value()?, "host" | "none") {
                     return Err(unsupported());
@@ -558,8 +662,6 @@ fn parse_invocation(
                 false,
                 "-s"
                 | "--sandbox"
-                | "-a"
-                | "--ask-for-approval"
                 | "--color"
                 | "-o"
                 | "--output-last-message"
@@ -614,6 +716,7 @@ fn parse_invocation(
             (_, "--last" | "--continue") | (true, "-c") => return Err(exact_id_required()),
             _ => return Err(unsupported()),
         }
+        *option = None;
     }
     let command = words.first().filter(|(_, cmd)| *cmd).map(|(w, _)| *w);
     if exec_config && !ephemeral {
@@ -724,6 +827,13 @@ fn parse_invocation(
         }
     };
     if claude {
+        // Native Claude takes lists for these flags. Only accept one operand
+        // per option and a piped prompt, so a word can't change its meaning.
+        if print_only && (!print_mode || intent != Intent::New || duplex)
+            || variadic && !words.is_empty()
+        {
+            return Err(unsupported());
+        }
         if no_persistence && (!print_mode || intent != Intent::New)
             || autocompact && (!print_mode || intent == Intent::Misc)
         {
@@ -744,6 +854,7 @@ fn parse_invocation(
     }
     Ok(Invocation {
         intent,
+        codex_mcp: codex.isolation(),
         agy_pool: None,
         agy_tui: false,
         agy_text_stdin: false,

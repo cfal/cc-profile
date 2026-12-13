@@ -89,7 +89,7 @@ fn v18_preserves_all_session_evidence_and_allows_only_codex_threads_to_be_codex_
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        19
+        20
     );
     let add = "INSERT INTO sessions(tool,native_id,owner,evidence,workspace,bound_ms) VALUES(?,'new',?,'codex_listed','/list',12)";
     for (tool, owner) in [("agy", 3), ("claude", 1), ("codex", 3)] {
@@ -355,7 +355,7 @@ fn upgrades_pin_creation_time_without_rebinding_a_missing_home() {
     f.store
         .db()
         .unwrap()
-        .execute_batch("DROP TABLE settings; ALTER TABLE configs DROP COLUMN priority;
+        .execute_batch("ALTER TABLE launches DROP COLUMN rejected_option; DROP TABLE settings; ALTER TABLE configs DROP COLUMN priority;
             DROP INDEX config_identity; ALTER TABLE configs DROP COLUMN birth_ns; ALTER TABLE configs ADD COLUMN observer_stamp TEXT;
             PRAGMA user_version=2;")
         .unwrap();
@@ -711,7 +711,7 @@ fn v13_keeps_each_stored_routing_mode_and_accepts_split_expiry_after_upgrade() {
         let path = f.root.join("state/router.sqlite3");
         {
             let db = f.store.db().unwrap();
-            db.execute_batch("DROP TABLE settings;
+            db.execute_batch("ALTER TABLE launches DROP COLUMN rejected_option; DROP TABLE settings;
                 CREATE TABLE settings(id INTEGER PRIMARY KEY CHECK(id=1), routing_mode TEXT NOT NULL
                     CHECK(routing_mode IN ('round_robin','most_remaining','least_remaining','priority')));
                 PRAGMA user_version=13;").unwrap();

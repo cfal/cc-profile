@@ -1,5 +1,6 @@
 """One-shot contract across the panel daemon, launcher and disposable native executables."""
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import json
 import os
 import select
@@ -18,6 +19,12 @@ if sys.argv[1:] == ["--version"]:
     print({"claude":"2.1.329 (Claude Code)", "codex":"codex-cli 0.171.0", "agy":"1.5.14"}[tool])
     sys.exit()
 key = {"claude":"CLAUDE_CONFIG_DIR", "codex":"CODEX_HOME", "agy":"HOME"}[tool]
+if tool == "codex" and sys.argv[1:4] == ["mcp","list","--json"]:
+    home = pathlib.Path(os.environ[key])
+    assert not sys.stdin.buffer.read()
+    (home/"mcp-list").write_text(json.dumps([sys.argv[1:],os.getcwd(),os.getenv("HTTPS_PROXY")]))
+    print((home/"servers").read_text())
+    sys.exit()
 if tool == "agy":
     assert os.getenv("AGY_ACP_FORCE_FILE_STORAGE")=="1"
     assert not os.getenv("DBUS_SESSION_BUS_ADDRESS")
@@ -117,6 +124,89 @@ class OneShot(unittest.TestCase):
         self.assertEqual((row["config_id"], row["native_id"], row["evidence"], row["workspace"]),
                          (launch["config_id"], "90000000-0000-4000-8000-000000000001", "saved_file", None))
         self.assertEqual(s.api("GET", "startups?tool=agy")[1]["items"][0], launch)
+
+    def test_garcon_amp_and_manager_native_one_shots(self):
+        s = self.s
+        work = s.root/"specialist work"
+        work.mkdir()
+        policy = work/"policy.md"
+        policy.write_text("fixture")
+        s.api("PUT", "settings", {"routing_mode":"round_robin"})
+        prompt = b"private fixture stdin\n"
+        def launch(tool, args, expected, home):
+            result = subprocess.run([self.aliases/tool, *args], env=s.env, cwd=work,
+                                    input=prompt, capture_output=True, timeout=12)
+            self.assertEqual(result.returncode, 23, result.stderr)
+            header, forwarded = result.stdout.split(b"\n", 1)
+            self.assertEqual(json.loads(header)[:3], [expected, home, str(work)])
+            self.assertEqual(forwarded, prompt)
+
+        # Amp's Finder uses a smaller tool list. Manager and the other roles use the full list.
+        for label, tools, effort in [("finder", "Glob,Grep,Read", []),
+                ("manager", "Bash,Edit,Glob,Grep,Read,Write", ["--effort", "high"])]:
+            c = s.account("claude", label)
+            args = ["-p", "--safe-mode", "--model", "fixture", "--permission-mode", "dontAsk",
+                    "--permission-prompts", "none", "--no-session-persistence", "--strict-mcp-config",
+                    "--mcp-config", '{"mcpServers":{}}', "--disable-slash-commands", "--disallowed-tools",
+                    "Agent,Task", "--no-chrome", "--append-system-prompt-file", str(policy),
+                    "--add-dir", "/", "--tools", tools, "--allowed-tools", tools, *effort]
+            launch("claude", args, args, c["home"])
+
+        features = "apps browser_use browser_use_external browser_use_full_cdp_access computer_use " \
+                   "enable_mcp_apps external_agent_memory_import goals hooks in_app_browser memories " \
+                   "multi_agent multi_agent_v2 plugins recommended_plugins remote_plugin " \
+                   "skill_mcp_dependency_install skill_search tool_suggest"
+        isolation = [arg for name in features.split() for arg in ("--disable", name)]
+        isolation.extend(["--enable", "skip_host_skill_discovery"])
+        listing = ["mcp", "list", "--json", *isolation]
+        first, second = [s.account("codex", label) for label in ("alpha", "beta")]
+        for c, name in [(first, "default.mcp"), (second, 'local "mcp"')]:
+            (Path(c["home"])/"servers").write_text(json.dumps([{"name":name, "transport":"private"}]))
+        self.assertEqual(s.api("PUT", "current/codex", {"config_id":first["id"]})[0], 200)
+        for c, sandbox, effort in [(first, "read-only", []),
+                (second, "danger-full-access", ["-c", 'model_reasoning_effort="minimal"'])]:
+            preflight = s.cli("codex", *listing)
+            self.assertEqual(preflight.returncode, 0, preflight.stderr)
+            self.assertEqual(json.loads(preflight.stdout)[0]["name"], "default.mcp")
+            args = [*effort, "-c", "model_instructions_file="+json.dumps(str(policy)),
+                    "-c", 'skills.config=[{path="/work/a b/SKILL.md",enabled=false}]',
+                    "-c", "skills.include_instructions=false", "-c", "skills.bundled.enabled=false",
+                    "-c", 'mcp_servers={"default.mcp"={enabled=false}}', *isolation,
+                    "--ask-for-approval", "never", "--sandbox", sandbox, "--cd", str(work), "exec",
+                    "--skip-git-repo-check", "--ephemeral", "--model", "fixture", "--json",
+                    "--output-last-message", str(work/"response"), "-"]
+            expected = args.copy()
+            if c == second:
+                expected[args.index(isolation[0])-1] = r'mcp_servers={"local \"mcp\""={enabled=false}}'
+            launch("codex", args, expected, c["home"])
+            check = json.loads((Path(c["home"])/"mcp-list").read_text())
+            self.assertEqual(check[:2], [listing, str(work)])
+
+        self.assertFalse(s.api("GET", "sessions")[1]["items"])
+        logs = s.api("GET", "startups")[1]["items"]
+        self.assertEqual([r["intent"] for r in reversed(logs)],
+                         ["print","print","misc","print","misc","print"])
+        self.assertNotIn("private", json.dumps(logs))
+        # Failure to list on the selected profile must not run exec or fall back to Default.
+        (Path(first["home"])/"servers").write_text('{"private":"bad reply"}')
+        failed = s.cli("codex", *args)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("MCP server list", failed.stderr)
+        self.assertNotIn("private", failed.stderr)
+        self.assertFalse(failed.stdout)
+
+    def test_rejected_options_exclude_values_and_untrusted_names_from_startups(self):
+        for tool, args, hint in [
+            ("claude", ["-p", "--settings=private"], "--settings"),
+            ("claude", ["--model", "private", "-p", "--private-flag=private"], "argument 4"),
+            ("codex", ["-c", 'model_provider="private"', "exec", "--ephemeral"], "-c"),
+            ("codex", ["mcp","list","--json","--enable","private"], "--enable"),
+            ("codex", ["app-server","--config","private"], "--config"),
+        ]:
+            self.assertNotEqual(self.s.cli(tool, *args).returncode, 0)
+            row = self.s.api("GET","startups")[1]["items"][0]
+            self.assertEqual((row["reason"],row["rejected_option"]), ("unsupported_invocation",hint))
+            self.assertNotIn("private", json.dumps(row))
 
     def test_codex_background_query_preserves_stdin_arguments_and_profile_home(self):
         s = self.s

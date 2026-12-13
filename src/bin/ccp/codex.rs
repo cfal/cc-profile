@@ -49,6 +49,66 @@ fn command(binary: &Path, argv: &[String], plan: &Plan) -> Command {
     }
     cmd
 }
+
+// Codex merges mcp_servers into the selected home. A name that exists only
+// on Default would have no transport, and any names unique to this profile
+// would stay enabled. Rebuild just the disable list for isolated one-shots.
+pub(super) async fn disabled_servers(
+    binary: &Path,
+    plan: &Plan,
+    cwd: &Path,
+    list_args: &[String],
+) -> Result<String> {
+    use std::{collections::BTreeSet, process::Stdio};
+    use tokio::io::AsyncReadExt;
+
+    #[derive(Deserialize)]
+    struct Server {
+        name: String,
+    }
+    let unavailable = || {
+        Error::unavailable(
+            "codex_mcp_list",
+            "Could not verify the selected Codex account's MCP server list. No one-shot was started.",
+        )
+    };
+    // Keep the prompt on stdin and all server details out of logs.
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let mut child = command(binary, list_args, plan)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| unavailable())?;
+    let mut bytes = Vec::new();
+    timeout(10 * SECOND, async {
+        let mut stdout = child.stdout.take().ok_or_else(unavailable)?.take(LIMIT + 1);
+        stdout
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| unavailable())?;
+        if bytes.len() as u64 > LIMIT || !child.wait().await.map_err(|_| unavailable())?.success() {
+            return Err(unavailable());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| unavailable())??;
+    let servers: Vec<Server> = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+    let mut disabled = BTreeSet::new();
+    for Server { name } in servers {
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err(unavailable());
+        }
+        disabled.insert(serde_json::to_string(&name).map_err(|_| unavailable())?);
+    }
+    let items = disabled
+        .into_iter()
+        .map(|s| format!("{s}={{enabled=false}}"))
+        .collect::<Vec<_>>();
+    Ok(format!("mcp_servers={{{}}}", items.join(",")))
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Thread {

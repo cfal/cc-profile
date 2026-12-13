@@ -346,7 +346,7 @@ impl Store {
                 ));
             }
             tx.execute_batch(include_str!("schema.sql"))?;
-        } else if !(1..=19).contains(&v)
+        } else if !(1..=20).contains(&v)
             || !tx
                 .prepare("SELECT 1 FROM pragma_table_info('configs') WHERE name='proxy_url'")?
                 .exists([])?
@@ -438,6 +438,11 @@ impl Store {
         }
         if v < 19 {
             tx.execute_batch(include_str!("agent_routing.sql"))?;
+        }
+        if v < 20 {
+            tx.execute_batch(
+                "ALTER TABLE launches ADD COLUMN rejected_option TEXT; PRAGMA user_version=20;",
+            )?;
         }
         // Older databases know only the device and inode. Pin creation time once,
         // including when an original home was offline during the upgrade.
@@ -678,7 +683,7 @@ impl Store {
             (
                 "launches",
                 "config_id",
-                "SELECT s.seq,s.tool,s.native_id,s.config_id,c.label,c.enabled,s.intent,s.state,s.reason,s.created_ms,s.workspace,s.request_id,s.observed_ms,
+                "SELECT s.seq,s.tool,s.native_id,s.config_id,c.label,c.enabled,s.intent,s.state,s.reason,s.rejected_option,s.created_ms,s.workspace,s.request_id,s.observed_ms,
                  EXISTS(SELECT 1 FROM sessions m WHERE m.tool=s.tool AND m.native_id=s.native_id AND m.owner=s.config_id) AS mapped",
             )
         };
@@ -740,6 +745,9 @@ fn history_row(r: &Row, sessions: bool) -> rusqlite::Result<Value> {
     } else {
         for key in ["intent", "state", "reason", "workspace", "request_id"] {
             record[key] = r.get::<_, Option<String>>(key)?.into();
+        }
+        if let Some(name) = r.get::<_, Option<String>>("rejected_option")? {
+            record["rejected_option"] = name.into();
         }
         record["created_ms"] = r.get::<_, i64>("created_ms")?.into();
         record["observed_ms"] = r.get::<_, Option<i64>>("observed_ms")?.into();
