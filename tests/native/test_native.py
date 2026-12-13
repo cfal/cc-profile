@@ -147,6 +147,19 @@ class Native(unittest.TestCase):
             self.assertEqual([f["id"] for f in frames if "result" in f or "error" in f], [1, 2])
             return hello, result
 
+        def ensure_rollout(thread, home):
+            rollout = Path(thread["path"])
+            self.assertTrue(rollout.is_relative_to(home / "sessions"))
+            if rollout.exists():
+                return rollout
+            # A no-turn start may have only reserved the filename.
+            stamp = "2026-01-01T00:00:00Z"
+            meta = dict(id=thread["id"], timestamp=stamp, cwd=str(self.s.root), originator="codex_cli_rs",
+                        cli_version="0.172.0", source="cli", model_provider=thread["modelProvider"])
+            rollout.parent.mkdir(exist_ok=True, parents=True)
+            rollout.write_text(json.dumps(dict(timestamp=stamp, type="session_meta", payload=meta)) + "\n")
+            return rollout
+
         caller = self.s.root / "caller"
         caller.mkdir()
         custom = ["--config", 'model_provider="garcon_x"', "--config",
@@ -155,26 +168,25 @@ class Native(unittest.TestCase):
                   'env_key = "GARCON_CODEX_PROVIDER_API_KEY_X"}}',
                   "--config", "features.goals=false", "--config", "features.wake_on_agent_messages=false",
                   "--config", "features.default_mode_request_user_input=true"]
-        direct, result = asyncio.run(exchange(custom, "thread/start", {"model":"fixture","cwd":str(self.s.root)},
-                                              dict(env, CODEX_HOME=str(caller), GARCON_CODEX_PROVIDER_API_KEY_X="fixture")))
+        custom_env = dict(env, CODEX_HOME=str(caller), GARCON_CODEX_PROVIDER_API_KEY_X="fixture")
+        direct, result = asyncio.run(exchange(custom, "thread/start",
+                                              {"model":"fixture","cwd":str(self.s.root)}, custom_env))
         self.assertEqual(direct["codexHome"], str(caller))
-        self.assertEqual(result["thread"]["modelProvider"], "garcon_x")
-        self.assertTrue(Path(result["thread"]["path"]).is_relative_to(caller / "sessions"))
+        thread = result["thread"]
+        self.assertEqual(thread["modelProvider"], "garcon_x")
+        custom_path = ensure_rollout(thread, caller)
+        cold, restored = asyncio.run(exchange(custom, "thread/resume", {"threadId":thread["id"]}, custom_env))
+        self.assertEqual(cold["codexHome"], str(caller))
+        saved = restored["thread"]
+        self.assertEqual((saved["id"], saved["path"], saved["modelProvider"]),
+                         (thread["id"], str(custom_path), "garcon_x"))
         self.assertEqual(self.s.api("GET", "startups")[1]["items"], [])
         self.assertEqual(self.s.api("GET", "sessions")[1]["items"], [])
 
         public, new = asyncio.run(exchange([], "thread/start", {"ephemeral":False,"cwd":str(self.s.root)}))
         uid = new["thread"]["id"]
         self.assertEqual(self.wait_for_owner(uid)["config_id"], a["id"])
-        rollout = Path(new["thread"]["path"])
-        self.assertTrue(rollout.is_relative_to(Path(a["home"])/"sessions"))
-        if not rollout.exists():
-            # A no-turn start may have only reserved the filename.
-            stamp = "2026-01-01T00:00:00Z"
-            meta = dict(id=uid, timestamp=stamp, cwd=str(self.s.root), originator="codex_cli_rs",
-                        cli_version="0.172.0", source="cli", model_provider="openai")
-            rollout.parent.mkdir(exist_ok=True, parents=True)
-            rollout.write_text(json.dumps(dict(timestamp=stamp, type="session_meta", payload=meta)) + "\n")
+        rollout = ensure_rollout(new["thread"], Path(a["home"]))
         private, resumed = asyncio.run(exchange(["--for-session", uid], "thread/resume", {"threadId":uid}))
         self.assertEqual((resumed["thread"]["id"], resumed["thread"]["path"]), (uid, str(rollout)))
         self.assertEqual(private["codexHome"], a["home"])
