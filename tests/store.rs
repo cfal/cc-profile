@@ -3,6 +3,58 @@ use ccpd::store::{Page, config};
 use common::Fixture;
 use serde_json::json;
 
+const V18_SETTINGS: &str = include_str!("fixtures/v18_settings.sql");
+
+#[test]
+fn each_agent_inherits_the_previous_mode_without_moving_its_cursor() {
+    use ccpd::{
+        protocol::RoutingMode::*,
+        store::{Store, routing_mode},
+        types::TOOLS,
+    };
+    for mode in [
+        RoundRobin,
+        Priority,
+        MostRemaining,
+        LeastRemaining,
+        EarliestExpiryMostRemaining,
+        EarliestExpiryLeastRemaining,
+    ] {
+        let f = Fixture::new();
+        let path = f.root.join("state/router.sqlite3");
+        {
+            let db = f.store.db().unwrap();
+            db.execute_batch(V18_SETTINGS).unwrap();
+            db.execute("UPDATE settings SET routing_mode=?", [mode.name()])
+                .unwrap();
+            for (index, agent) in TOOLS.iter().enumerate() {
+                db.execute(
+                    "UPDATE tools SET cursor=? WHERE tool=?",
+                    (index + 91, agent),
+                )
+                .unwrap();
+            }
+            db.execute_batch("PRAGMA user_version=18").unwrap();
+        }
+        let upgraded = Store::open(&path).unwrap();
+        let db = upgraded.db().unwrap();
+        for (index, agent) in TOOLS.iter().enumerate() {
+            assert_eq!(routing_mode(&db, agent).unwrap(), mode);
+            let cursor: usize = db
+                .query_row("SELECT cursor FROM tools WHERE tool=?", [agent], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(cursor, index + 91);
+        }
+        assert!(
+            ccpd::store::panel_settings(&db).unwrap()["hide_agy_claude_gpt_limits"]
+                .as_bool()
+                .unwrap()
+        );
+    }
+}
+
 #[test]
 fn v18_preserves_all_session_evidence_and_allows_only_codex_threads_to_be_codex_listed() {
     let f = Fixture::new();
@@ -10,6 +62,7 @@ fn v18_preserves_all_session_evidence_and_allows_only_codex_threads_to_be_codex_
         let db = f.store.db().unwrap();
         db.execute_batch(include_str!("../src/acp_listed_sessions.sql"))
             .unwrap();
+        db.execute_batch(V18_SETTINGS).unwrap();
         db.execute_batch("PRAGMA user_version=17;
             INSERT INTO configs(id,tool,label,home,dev,ino,birth_ns) VALUES
               (1,'claude','c','/c',1,1,1),(2,'codex','x','/x',2,2,2),(3,'agy','a','/a',3,3,3);
@@ -36,7 +89,7 @@ fn v18_preserves_all_session_evidence_and_allows_only_codex_threads_to_be_codex_
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        18
+        19
     );
     let add = "INSERT INTO sessions(tool,native_id,owner,evidence,workspace,bound_ms) VALUES(?,'new',?,'codex_listed','/list',12)";
     for (tool, owner) in [("agy", 3), ("claude", 1), ("codex", 3)] {
@@ -79,6 +132,7 @@ fn v16_allows_native_agy_list_evidence_without_inventing_a_launch() {
     let codex = f.add("codex", "other");
     {
         let db = f.store.db().unwrap();
+        db.execute_batch(V18_SETTINGS).unwrap();
         db.execute_batch(include_str!("../src/rollout_sessions.sql"))
             .unwrap();
         db.execute(
@@ -126,6 +180,7 @@ fn v15_keeps_protocol_history_and_retires_old_codex_tickets() {
     let uid = uuid::Uuid::new_v4();
     {
         let db = f.store.db().unwrap();
+        db.execute_batch(V18_SETTINGS).unwrap();
         db.execute_batch(include_str!("../src/discovered_sessions.sql"))
             .unwrap();
         db.execute_batch(
@@ -205,7 +260,8 @@ fn discovery_upgrade_preserves_verified_evidence_workspaces_and_sequence() {
         let db = f.store.db().unwrap();
         db.execute_batch(include_str!("../src/saved_file_sessions.sql"))
             .unwrap();
-        db.execute_batch("UPDATE settings SET routing_mode='round_robin';
+        db.execute_batch(V18_SETTINGS).unwrap();
+        db.execute_batch("
             ALTER TABLE sessions ADD COLUMN tui_workspace TEXT;
             INSERT INTO configs(id,tool,label,home,dev,ino,birth_ns) VALUES(42,'agy','old','/offline',1,2,3);
             INSERT INTO sessions(tool,native_id,owner,evidence,workspace,tui_workspace,bound_ms,last_routed_ms)
@@ -239,10 +295,11 @@ fn discovery_upgrade_preserves_verified_evidence_workspaces_and_sequence() {
 fn reset_offers_upgrade_without_touching_profiles_and_keep_uncertain_attempts() {
     let f = Fixture::new();
     let c = f.add("codex", "work");
+    f.store.db().unwrap().execute_batch(V18_SETTINGS).unwrap();
     f.store
         .db()
         .unwrap()
-        .execute_batch("UPDATE settings SET routing_mode='round_robin'; DROP TABLE reset_grants; PRAGMA user_version=11")
+        .execute_batch("DROP TABLE reset_grants; PRAGMA user_version=11")
         .unwrap();
     let upgraded = ccpd::store::Store::open(&f.root.join("state/router.sqlite3")).unwrap();
     let db = upgraded.db().unwrap();
@@ -433,7 +490,7 @@ fn adding_agy_preserves_existing_owners_cursors_and_quota_cache() {
     assert_eq!(c.revision, 4);
     assert_eq!(c.priority, 0);
     assert_eq!(
-        ccpd::store::routing_mode(&db).unwrap().name(),
+        ccpd::store::routing_mode(&db, "codex").unwrap().name(),
         "earliest_expiry_most_remaining"
     );
     assert_eq!(c.proxy_url.as_deref(), Some("http://saved:3128/"));
@@ -471,11 +528,12 @@ fn adding_agy_preserves_existing_owners_cursors_and_quota_cache() {
 #[test]
 fn upgrading_an_old_tui_startup_does_not_create_a_mapping() {
     let f = Fixture::new();
+    f.store.db().unwrap().execute_batch(V18_SETTINGS).unwrap();
     f.store.db().unwrap().execute_batch(
         "INSERT INTO configs(id,tool,label,home,dev,ino,birth_ns) VALUES(42,'agy','old','/offline',1,2,3);
          INSERT INTO launches(request_id,tool,intent,state,reason,native_id,config_id,workspace,digest,ticket_digest,created_ms)
            VALUES('old','agy','tui_resume','routed','sticky','legacy-id',42,'/work',x'01',x'01',1);
-         UPDATE settings SET routing_mode='round_robin'; PRAGMA user_version=9;",
+         PRAGMA user_version=9;",
     ).unwrap();
     let upgraded = ccpd::store::Store::open(&f.root.join("state/router.sqlite3")).unwrap();
     assert_eq!(
@@ -635,13 +693,10 @@ fn admission_settings_and_priority_are_constrained_in_sql() {
         );
     }
     assert!(
-        db.execute("UPDATE settings SET routing_mode='unsupported'", [])
+        db.execute("UPDATE tools SET routing_mode='unsupported'", [])
             .is_err()
     );
-    assert!(
-        db.execute("INSERT INTO settings VALUES(2,'priority')", [])
-            .is_err()
-    );
+    assert!(db.execute("INSERT INTO settings VALUES(2,1)", []).is_err());
     assert_eq!(config(&db, c.id).unwrap().priority, 0);
 }
 
@@ -664,13 +719,16 @@ fn v13_keeps_each_stored_routing_mode_and_accepts_split_expiry_after_upgrade() {
                 .unwrap();
         }
         let upgraded = Store::open(&path).unwrap();
-        assert_eq!(routing_mode(&upgraded.db().unwrap()).unwrap(), choice);
+        assert_eq!(
+            routing_mode(&upgraded.db().unwrap(), "codex").unwrap(),
+            choice
+        );
         upgraded
             .set_routing_mode(EarliestExpiryLeastRemaining)
             .unwrap();
         drop(upgraded);
         assert_eq!(
-            routing_mode(&Store::open(&path).unwrap().db().unwrap()).unwrap(),
+            routing_mode(&Store::open(&path).unwrap().db().unwrap(), "codex").unwrap(),
             EarliestExpiryLeastRemaining
         );
     }
@@ -684,6 +742,7 @@ fn v17_maps_only_the_active_legacy_expiry_or_missing_setting_not_old_launches() 
         let path = f.root.join("state/router.sqlite3");
         {
             let db = f.store.db().unwrap();
+            db.execute_batch(V18_SETTINGS).unwrap();
             db.execute("DELETE FROM settings", []).unwrap();
             db.execute_batch(include_str!("../src/earliest_expiry.sql"))
                 .unwrap();
@@ -698,7 +757,7 @@ fn v17_maps_only_the_active_legacy_expiry_or_missing_setting_not_old_launches() 
         let upgraded = Store::open(&path).unwrap();
         let db = upgraded.db().unwrap();
         assert_eq!(
-            routing_mode(&db).unwrap().name(),
+            routing_mode(&db, "codex").unwrap().name(),
             "earliest_expiry_most_remaining"
         );
         assert_eq!(
@@ -711,7 +770,7 @@ fn v17_maps_only_the_active_legacy_expiry_or_missing_setting_not_old_launches() 
             "earliest_expiry"
         );
         assert!(
-            db.execute("UPDATE settings SET routing_mode='earliest_expiry'", [])
+            db.execute("UPDATE tools SET routing_mode='earliest_expiry'", [])
                 .is_err()
         );
     }

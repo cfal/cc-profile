@@ -15,10 +15,10 @@ use ccpd::{
     paths,
     protocol::{
         ACP_CHECK, ACP_LAUNCH, ACP_LIST, ACP_LISTED, CODEX_BROWSE, CODEX_CHECK, CODEX_LAUNCH,
-        CODEX_LISTED, CODEX_OWNER, CodexListed, PRIVATE_REQUEST_MAX_BYTES, Plan, RoutingMode,
+        CODEX_LISTED, CODEX_OWNER, CodexListed, PRIVATE_REQUEST_MAX_BYTES, Plan,
     },
     routing::{self, Failure, Observation},
-    store::{Page, Store, config, configs, routing_mode},
+    store::{Page, Store, config, configs, panel_settings},
     types::{Error, Result, tool},
 };
 use serde::Deserialize;
@@ -244,23 +244,10 @@ async fn edit(
     blocking(move || Ok(Json(s.store.edit(id, &v)?.public()))).await
 }
 async fn settings(State(s): State<Shared>) -> Result<Json<Value>> {
-    blocking(move || {
-        Ok(Json(
-            json!({"routing_mode":routing_mode(&*s.store.db()?)?.name()}),
-        ))
-    })
-    .await
+    blocking(move || panel_settings(&*s.store.db()?).map(Json)).await
 }
 async fn set_settings(State(s): State<Shared>, Json(v): Json<Value>) -> Result<Json<Value>> {
-    let mode = v["routing_mode"]
-        .as_str()
-        .and_then(RoutingMode::parse)
-        .ok_or_else(|| Error::bad("bad_routing_mode", "Expected a supported routing_mode."))?;
-    blocking(move || {
-        s.store.set_routing_mode(mode)?;
-        Ok(Json(json!({"routing_mode": mode.name()})))
-    })
-    .await
+    blocking(move || s.store.update_settings(&v).map(Json)).await
 }
 #[derive(Deserialize)]
 struct DefaultAccountSelection {

@@ -1,6 +1,6 @@
 use crate::{
     protocol::RoutingMode,
-    types::{Error, Result, now, tool},
+    types::{Error, Result, TOOLS, now, tool},
 };
 use rusqlite::{
     Connection, OptionalExtension, Row, TransactionBehavior, params, params_from_iter,
@@ -92,13 +92,35 @@ impl Config {
             "proxy_url":redact(&self.proxy_url)})
     }
 }
-pub fn routing_mode(db: &Connection) -> Result<RoutingMode> {
-    let s: String = db.query_row("SELECT routing_mode FROM settings WHERE id=1", [], |r| {
-        r.get(0)
-    })?;
+pub fn routing_mode(db: &Connection, agent: &str) -> Result<RoutingMode> {
+    let s: String = db.query_row(
+        "SELECT routing_mode FROM tools WHERE tool=?",
+        [tool(agent)?],
+        |r| r.get(0),
+    )?;
     RoutingMode::parse(&s)
         .ok_or_else(|| Error::unavailable("schema", "Invalid stored routing mode."))
 }
+
+pub fn panel_settings(db: &Connection) -> Result<Value> {
+    let mut modes = json!({});
+    for agent in TOOLS {
+        modes[agent] = routing_mode(db, agent)?.name().into();
+    }
+    // Legacy clients can still read a single mode when all agents agree.
+    let common = &modes[TOOLS[0]];
+    let shared = TOOLS.iter().all(|agent| &modes[*agent] == common);
+    let hide: bool = db.query_row(
+        "SELECT hide_agy_claude_gpt_limits FROM settings WHERE id=1",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(
+        json!({"routing_modes": modes, "routing_mode": shared.then_some(common),
+              "hide_agy_claude_gpt_limits": hide}),
+    )
+}
+
 fn priority(v: &Value, default: i64) -> Result<i64> {
     match v.get("priority") {
         None => Ok(default),
@@ -324,7 +346,7 @@ impl Store {
                 ));
             }
             tx.execute_batch(include_str!("schema.sql"))?;
-        } else if !(1..=18).contains(&v)
+        } else if !(1..=19).contains(&v)
             || !tx
                 .prepare("SELECT 1 FROM pragma_table_info('configs') WHERE name='proxy_url'")?
                 .exists([])?
@@ -414,6 +436,9 @@ impl Store {
         if v < 18 {
             tx.execute_batch(include_str!("codex_listed_sessions.sql"))?;
         }
+        if v < 19 {
+            tx.execute_batch(include_str!("agent_routing.sql"))?;
+        }
         // Older databases know only the device and inode. Pin creation time once,
         // including when an original home was offline during the upgrade.
         let legacy = tx
@@ -478,11 +503,60 @@ impl Store {
     }
     pub fn set_routing_mode(&self, mode: RoutingMode) -> Result<()> {
         self.write(|db| {
-            db.execute(
-                "UPDATE settings SET routing_mode=? WHERE id=1",
-                [mode.name()],
-            )?;
+            db.execute("UPDATE tools SET routing_mode=?", [mode.name()])?;
             Ok(())
+        })
+    }
+    pub fn update_settings(&self, v: &Value) -> Result<Value> {
+        let invalid = || {
+            Error::bad(
+                "bad_settings",
+                "Expected routing modes or a display preference.",
+            )
+        };
+        let fields = v
+            .as_object()
+            .filter(|m| !m.is_empty())
+            .ok_or_else(invalid)?;
+        let parse = |value: &Value| {
+            value
+                .as_str()
+                .and_then(RoutingMode::parse)
+                .ok_or_else(|| Error::bad("bad_routing_mode", "Expected a supported routing mode."))
+        };
+        // Preserve the old all-agent PUT contract without accepting ambiguous writes.
+        if let Some(mode) = fields.get("routing_mode") {
+            if fields.len() != 1 {
+                return Err(invalid());
+            }
+            self.set_routing_mode(parse(mode)?)?;
+            return Ok(v.clone());
+        }
+        self.write(|db| {
+            for (key, value) in fields {
+                match key.as_str() {
+                    "routing_modes" => {
+                        let modes = value
+                            .as_object()
+                            .filter(|m| !m.is_empty())
+                            .ok_or_else(invalid)?;
+                        for (agent, mode) in modes {
+                            db.execute(
+                                "UPDATE tools SET routing_mode=? WHERE tool=?",
+                                params![parse(mode)?.name(), tool(agent)?],
+                            )?;
+                        }
+                    }
+                    "hide_agy_claude_gpt_limits" => {
+                        db.execute(
+                            "UPDATE settings SET hide_agy_claude_gpt_limits=? WHERE id=1",
+                            [value.as_bool().ok_or_else(invalid)?],
+                        )?;
+                    }
+                    _ => return Err(invalid()),
+                }
+            }
+            panel_settings(db)
         })
     }
     pub fn register(&self, v: &Value) -> Result<Config> {

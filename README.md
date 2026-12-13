@@ -50,7 +50,7 @@ ccp agy
 
 The native CLI opens in your terminal. In **Dashboard → Startup logs**, check the account label and routing decision. To see the selection in the terminal instead, run, for example, `CC_PROFILE_DEBUG=1 ccp codex`.
 
-That is all you need for one account. To try rotation, add and enable a second account **for the same provider**, choose **Settings → New chats → Round robin**, save the mode, and start two **new** chats. The startup log will show which account handled each. Resumes do not advance rotation.
+That is all you need for one account. To try rotation, add and enable a second account **for the same provider**, select **Round robin** for that provider under **Settings → New chats**, choose **Save settings**, and start two **new** chats. The startup log will show which account handled each. Resumes do not advance rotation.
 
 ## Launch and resume
 
@@ -69,10 +69,10 @@ That is all you need for one account. To try rotation, add and enable a second a
 
 ## Routing and quota
 
-- **New chats:** The default mode, **Earliest expiry, most quota remaining**, prefers the soonest known quota reset, then the most remaining quota on a tie. **Settings** also offers the opposite tie-break, most or least quota remaining, round robin, and highest priority. Quota modes use verified Codex limits, Claude’s reported account limits, or the relevant AgY model pool (Gemini by default). With only one enabled, present account for the provider, CCP launches it without checking quota. With multiple candidates, quota-based selection waits up to two minutes total for stale readings. [Routing rules](docs/reference.md#choosing-a-profile)
+- **New chats:** Choose a mode for each agent in **Settings**. Upgrading copies your previous mode to all three agents. The default mode, **Earliest reset, most left**, prefers the soonest known quota reset, then the most remaining quota on a tie. **Settings** also offers the opposite tie-break, most or least quota remaining, round robin, and highest priority. Quota modes use verified Codex limits, Claude’s reported account limits, or the relevant AgY model pool (Gemini by default). With only one enabled, present account for the provider, CCP launches it without checking quota. With multiple candidates, quota-based selection waits up to two minutes total for stale readings. [Routing rules](docs/reference.md#choosing-a-profile)
 - **Resumes:** A tracked session stays with its original account. Disabling that account blocks future launches and resumes without stopping chats already running. Re-enable it to resume; changing the default account does not transfer sessions.
 - **Default account:** One optional default per provider, for commands that don't name a profile and don't start a chat. For a *specific* account, use the panel's numeric profile ID: `ccp login <id> --status`, or `ccp usage <id>` for native AgY quota. The profile ID and the native session UUID are different.
-- **Quota refresh:** Dashboard and Accounts show remaining quota, reset times, and stale readings. While running, `ccpd` refreshes enabled accounts when their last successful read reaches 24 hours, even with the panel closed. Opening either page checks readings at least two minutes old; a successful refresh restarts the 24-hour clock. **Refresh quota** targets one account. Unknown does not mean empty. [Quota, proxies and Codex reset grants](docs/reference.md#proxies-and-quota)
+- **Quota refresh:** Dashboard and Accounts show remaining quota, reset times, and stale readings. Antigravity’s Claude and GPT limits are hidden by default. You can show them under **Settings → Quota display** without changing how accounts are selected. While running, `ccpd` refreshes enabled accounts when their last successful read reaches 24 hours, even with the panel closed. Opening either page checks readings at least two minutes old; a successful refresh restarts the 24-hour clock. **Refresh quota** targets one account. Unknown does not mean empty. [Quota, proxies and Codex reset grants](docs/reference.md#proxies-and-quota)
 
 An account can **Inherit** proxy settings, use a **Custom** proxy, or connect **Direct**. Inherit uses the launcher's environment for chats and the daemon's environment for panel checks. The browser used for login has its own network settings.
 

@@ -31,13 +31,13 @@ class Panel(unittest.TestCase):
         with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
             page = browser.new_page()
             page.goto(f"http://127.0.0.1:{service.port}/#settings")
-            mode = page.get_by_label("Routing mode")
+            mode = page.get_by_label("Claude routing mode")
             expect(mode).to_be_visible()
             expect(page.locator("input[type=password]")).to_have_count(0)
             expect(page.get_by_role("button", name="Sign out")).to_be_hidden()
             mode.select_option("priority")
-            page.get_by_role("button", name="Save routing mode").click()
-            expect(page.get_by_text("Routing mode saved.")).to_be_visible()
+            page.get_by_role("button", name="Save settings").click()
+            expect(page.get_by_text("Settings saved.")).to_be_visible()
             page.reload()
             expect(mode).to_have_value("priority")
 
@@ -48,7 +48,7 @@ class Panel(unittest.TestCase):
             page.goto(f"http://127.0.0.1:{service.port}/#settings")
             page.get_by_label("Password", exact=True).fill(service.password)
             page.get_by_role("button", name="Sign in").click()
-            expect(page.get_by_label("Routing mode")).to_be_visible()
+            expect(page.get_by_label("Claude routing mode")).to_be_visible()
 
             sessions, startups = [], []
             page.route("**/api/v1/sessions?*", lambda route: sessions.append(route))
@@ -61,7 +61,7 @@ class Panel(unittest.TestCase):
                 expect(spinner).to_be_visible()
                 box = spinner.bounding_box()
                 self.assertAlmostEqual(box["x"] + box["width"] / 2, width / 2, delta=1)
-            expect(page.get_by_label("Routing mode")).to_have_count(0)
+            expect(page.get_by_label("Claude routing mode")).to_have_count(0)
 
             with page.expect_request("**/api/v1/startups?*"):
                 page.get_by_role("link", name="Dashboard", exact=True).click()
@@ -81,7 +81,7 @@ class Panel(unittest.TestCase):
             expect(page.get_by_role("status", name="Loading Settings")).to_be_visible()
             expect(page.get_by_role("region", name="Account quotas")).to_have_count(0)
             settings[0].continue_()
-            expect(page.get_by_label("Routing mode")).to_be_visible()
+            expect(page.get_by_label("Claude routing mode")).to_be_visible()
 
     def test_accounts_provider_change_shows_loading_but_not_on_refresh(self):
         service = self.start_service()
@@ -227,7 +227,7 @@ class Panel(unittest.TestCase):
             self.assertEqual(service.api("GET","accounts?tool=claude")[1]["items"][0]["current"],False)
             (config/".credentials.json").write_text("fixture login")
             page.get_by_role("button",name="Refresh quota",exact=True).click()
-            expect(page.locator(".detail")).to_contain_text("CLI checked")
+            expect(page.locator(".detail")).to_contain_text("Last checked")
             expect(page.get_by_role("progressbar").first).to_have_attribute("value","75")
             page.get_by_role("button",name="Add profile").first.click()
             page.get_by_label("Label",exact=True).fill("Personal")
@@ -322,6 +322,31 @@ class Panel(unittest.TestCase):
             self.assertEqual(errors,[])
             browser.close()
 
+    def test_hidden_only_antigravity_limits_and_zero_codex_resets(self):
+        service = self.start_service()
+        for tool in ("agy", "codex"):
+            self.assertEqual(service.api("POST", "accounts", {"tool":tool, "label":"Work", "create":True})[0], 201)
+        with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
+            page = browser.new_page()
+            def accounts(route):
+                data = route.fetch().json()
+                for account in data["items"]:
+                    snapshot = {"windows":[], "earned_resets":0}
+                    if account["tool"] == "agy":
+                        snapshot = {"windows":[{"kind":"model", "pool":"Claude and GPT models",
+                            "label":"Claude and GPT models, Weekly", "used_pct":15}]}
+                    account["quota"] = {"status":"fresh", "success_ms":1, "snapshot":snapshot}
+                route.fulfill(json=data)
+            page.route("**/accounts?tool=*", accounts)
+            self.open_grant_page(page, service, "dashboard")
+            expect(page.get_by_role("button", name="Use resets (0)", exact=True)).to_be_enabled()
+            expect(page.locator(".quota-grid")).to_contain_text("All reported limits are hidden in Settings")
+            page.get_by_role("link", name="Antigravity / Work").click()
+            expect(page.locator(".account-row")).to_contain_text("Limits hidden in Settings")
+            expect(page.locator(".quota-card")).to_contain_text("All reported limits are hidden in Settings")
+            expect(page.get_by_role("progressbar")).to_have_count(0)
+            expect(page.locator("main")).not_to_contain_text("Claude and GPT models")
+
     def test_antigravity_profile_login_and_inline_quota(self):
         service=self.start_service()
         _, c, _=service.api("POST","accounts",{"tool":"agy","label":"ACP work","create":True})
@@ -376,12 +401,22 @@ class Panel(unittest.TestCase):
             page.get_by_role("navigation").get_by_text("Dashboard").click()
             card = page.locator(".quota-card")
             refresh = card.get_by_role("button", name="Refresh quota")
-            expect(page.get_by_role("button", name="Refresh enabled quotas")).to_be_enabled()
+            expect(page.get_by_role("button", name="Refresh all enabled quotas")).to_be_enabled()
             expect(card).to_contain_text("Checking quota")
             expect(refresh).to_be_disabled()
             (home/"hold-report").unlink()
-            expect(card).to_contain_text("Model-pool limits")
             expect(card).to_contain_text("Last checked")
+            expect(card).not_to_contain_text("Claude and GPT models")
+            expect(card.get_by_role("progressbar")).to_have_count(2)
+            page.get_by_role("link", name="Settings").click()
+            toggle = page.get_by_role("checkbox", name="Hide Antigravity Claude and GPT limits")
+            expect(toggle).to_be_checked()
+            toggle.uncheck()
+            page.get_by_role("button", name="Save settings").click()
+            expect(page.get_by_text("Settings saved.")).to_be_visible()
+            page.reload()
+            expect(toggle).not_to_be_checked()
+            page.get_by_role("link", name="Dashboard").click()
             expect(card.get_by_role("progressbar", name="Gemini Models, Weekly remaining")).to_have_attribute("value","76")
             expect(card.get_by_role("progressbar", name="Claude and GPT models, Weekly remaining")).to_have_attribute("value","0")
             empty = card.locator(".quota-value").filter(has=page.locator("progress[value='0']"))
@@ -744,9 +779,22 @@ class Panel(unittest.TestCase):
             disabled = overview.locator("section").filter(has=page.get_by_role("link",name="Codex / Work"))
             expect(disabled).to_contain_text("Disabled")
             expect(disabled).to_contain_text("Not checked")
+            expect(disabled.get_by_role("button", name="Use resets", exact=True)).to_be_visible()
+            (Path(codex["home"]) / "fixture-windows.json").write_text(json.dumps({
+                "planType": "pro", "primary":{"windowDurationMins":300,"usedPercent":0,"resetsAt":2000000000},
+                "credits":{"balance":"0"}, "spendControlReached":False}))
             disabled.get_by_role("button",name="Refresh quota",exact=True).click()
             expect(disabled).to_contain_text("100% left")
-            expect(disabled).to_contain_text("Earned resets available: 2")
+            expect(disabled.get_by_role("button", name="Use resets (2)", exact=True)).to_be_visible()
+            expect(overview.get_by_role("heading", name="Account quotas")).to_have_count(0)
+            expect(disabled).not_to_contain_text("Earned resets available")
+            expect(disabled).not_to_contain_text("Spend control")
+            expect(disabled).to_contain_text("Credits: 0")
+            expect(disabled.locator(".provider-name")).to_have_text("Codex (pro)")
+            expect(disabled.get_by_role("link", name="Codex / Work")).to_have_accessible_description("Plan: pro")
+            expect(overview.locator(".provider-name").first).to_have_text("Claude (max)")
+            expect(overview.locator(".last-checked")).to_have_count(2)
+            expect(overview).not_to_contain_text("CLI checked")
             self.assertLess(overview.bounding_box()["y"] + overview.bounding_box()["height"], logs.bounding_box()["y"])
             countdown = disabled.get_by_text("· in 3d", exact=True)
             for width in [1240, 780, 320]:
@@ -767,6 +815,7 @@ class Panel(unittest.TestCase):
             disabled.get_by_role("link",name="Codex / Work").click()
             expect(page).to_have_url(f"http://127.0.0.1:{service.port}/#accounts?tool=codex&id={codex['id']}")
             expect(page.get_by_role("heading",name="Sign-in status")).to_be_visible()
+            expect(page.locator(".detail")).to_contain_text("Spend control: Reported")
             row = page.locator(".account-row")
             bar = row.get_by_role("progressbar", name="5h remaining")
             expect(bar).to_be_visible()
@@ -852,7 +901,7 @@ class Panel(unittest.TestCase):
             page.get_by_role("button", name="Startup details").click()
             expect(page.get_by_role("button", name="Startup details", expanded=True)).to_be_visible()
             expect(page.get_by_text(record["request_id"], exact=True)).to_be_visible()
-            expect(page.get_by_text("Earliest expiry, most quota remaining", exact=True)).to_have_count(1)
+            expect(page.get_by_text("Earliest reset, most left", exact=True)).to_have_count(1)
             self.check_layout(page, "startups")
             page.set_viewport_size({"width": 320, "height": 720})
             config_filter = page.get_by_role("combobox", name="Config", exact=True)
@@ -888,7 +937,7 @@ class Panel(unittest.TestCase):
             page.goto(f"http://127.0.0.1:{service.port}/#accounts?tool=codex&id={c['id']}")
             page.get_by_label("Password", exact=True).fill(service.password)
             page.get_by_role("button", name="Sign in").click()
-            list_grants = page.get_by_role("button", name="List reset grants")
+            list_grants = page.get_by_role("button", name="Use resets")
             list_grants.click()
             dialog = page.get_by_role("dialog")
             dialog.get_by_role("button", name="Review grant 1: One").click()
@@ -962,7 +1011,7 @@ class Panel(unittest.TestCase):
             page.route("**/api/v1/accounts/*/resets/*", grants)
             page.on("request", lambda r: refreshes.append(r.url) if r.url.endswith(base+"/quota/refresh") else None)
             self.open_grant_page(page, service, "dashboard")
-            action = page.get_by_role("button", name="List reset grants")
+            action = page.get_by_role("button", name="Use resets")
             expect(action).to_have_count(1)
             self.assertFalse(lists or redeems)
             dlg = page.get_by_role("dialog")
@@ -997,7 +1046,7 @@ class Panel(unittest.TestCase):
                 expect(dlg).to_contain_text(message)
                 card = page.locator(".quota-card").filter(has=action)
                 expect(card.get_by_role("button", name="Refresh quota")).to_have_attribute("aria-busy", "true")
-                expect(card).to_contain_text(f"Earned resets available: {6-i}")
+                expect(action).to_have_text(f"Use resets ({6-i})")
                 self.assertEqual(refreshes, [])  # The daemon already queued quota reconciliation.
                 expect(dlg.get_by_role("button", name="Redeem this grant")).to_have_count(0)
                 dlg.get_by_role("button", name="Close").click()
@@ -1020,7 +1069,7 @@ class Panel(unittest.TestCase):
             error = "stale_grant"
             page.route(endpoint+"redeem", reject)
             self.open_grant_page(page, service, f"accounts?tool=codex&id={c['id']}")
-            action = page.get_by_role("button", name="List reset grants")
+            action = page.get_by_role("button", name="Use resets")
             dlg = page.get_by_role("dialog")
             def listed(body, status=200):
                 page.route(endpoint+"list", lambda r: r.fulfill(status=status, json=body), times=1)
@@ -1073,7 +1122,7 @@ class Panel(unittest.TestCase):
                     pending.append(route)
             page.route("**/api/v1/accounts/*/resets/*", grants)
             self.open_grant_page(page, service, f"accounts?tool=codex&id={a['id']}")
-            action = page.get_by_role("button", name="List reset grants")
+            action = page.get_by_role("button", name="Use resets")
             dlg = page.get_by_role("dialog")
             action.click()
             dlg.get_by_role("button", name="Review grant 1: One grant").click()
@@ -1122,7 +1171,7 @@ class Panel(unittest.TestCase):
             page.route("**/resets/list", lambda r: held.append(r))
             page.on("request", lambda r: redeems.append(r) if r.url.endswith("/resets/redeem") else None)
             self.open_grant_page(page, service, f"accounts?tool=codex&id={a['id']}")
-            action = page.get_by_role("button", name="List reset grants")
+            action = page.get_by_role("button", name="Use resets")
             with page.expect_request("**/resets/list"):
                 action.click()
             dlg = page.get_by_role("dialog")
@@ -1219,20 +1268,27 @@ class Panel(unittest.TestCase):
             page.goto(f"http://127.0.0.1:{service.port}/#settings")
             page.get_by_label("Password", exact=True).fill(service.password)
             page.get_by_role("button", name="Sign in").click()
-            mode = page.get_by_role("combobox", name="Routing mode", exact=True)
+            mode = page.get_by_role("combobox", name="Claude routing mode", exact=True)
             expect(mode).to_have_value("earliest_expiry_most_remaining")
+            codex = page.get_by_role("combobox", name="Codex routing mode", exact=True)
+            agy = page.get_by_role("combobox", name="Antigravity routing mode", exact=True)
+            codex.select_option("priority")
+            agy.select_option("round_robin")
             expect(mode.get_by_role("option", name="Earliest expiry", exact=True)).to_have_count(0)
-            for label in ("Earliest expiry, most quota remaining", "Earliest expiry, least quota remaining"):
+            for label in ("Earliest reset, most left", "Earliest reset, least left"):
                 expect(mode.get_by_role("option", name=label, exact=True)).to_have_count(1)
             for value in ("earliest_expiry_least_remaining", "least_remaining", "priority", "round_robin", "most_remaining", "earliest_expiry_most_remaining"):
                 mode.select_option(value)
-                save = page.get_by_role("button", name="Save routing mode")
+                save = page.get_by_role("button", name="Save settings")
                 with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/settings")) as result:
                     save.press("Enter")
                 self.assertEqual(result.value.status, 200)
-                self.assertEqual(service.api("GET", "settings")[1]["routing_mode"], value)
+                self.assertEqual(service.api("GET", "settings")[1]["routing_modes"],
+                                 {"claude": value, "codex": "priority", "agy": "round_robin"})
                 page.reload()
                 expect(mode).to_have_value(value)
+                expect(codex).to_have_value("priority")
+                expect(agy).to_have_value("round_robin")
             self.check_layout(page, "settings")
             page.set_viewport_size({"width":320, "height":720})
             self.check_layout(page, "settings-mobile")

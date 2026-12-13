@@ -1021,6 +1021,51 @@ class Antigravity(unittest.TestCase):
         self.assertEqual((Path(c["home"])/"calls").read_text().splitlines(),["initialize","session/new"])
         self.assertEqual([r["native_id"] for r in self.s.api("GET","sessions?tool=agy")[1]["items"]],["first"])
 
+    def test_agent_modes_control_refresh_and_selection_without_changing_resume_owners(self):
+        s = self.s
+        claude = [s.account("claude", name) for name in ("ca", "cb")]
+        codex = [s.account("codex", name) for name in ("xa", "xb")]
+        agy = [self.profile(name) for name in ("aa", "ab")]
+        self.login_markers(*agy)
+        for c in claude + codex:
+            marker = ".credentials.json" if c["tool"] == "claude" else "auth.json"
+            (Path(c["home"]) / marker).write_text("{}")
+        for c in (claude[1], codex[1]):
+            self.assertEqual(s.api("PATCH", f"accounts/{c['id']}",
+                                   {"revision": c["revision"], "priority": 80})[0], 200)
+        # Only the second Antigravity profile has capacity in the hidden pool.
+        (Path(agy[1]["home"]) / "report.json").write_text(json.dumps({
+            "status":"SUCCESS", "num_turns":0, "command":{"name":"usage", "data":{"groups":[
+                {"name":"Claude and GPT models", "buckets":[{"window":"weekly","remaining_fraction":0.8}]}]}}}))
+        modes = {"claude":"round_robin", "codex":"priority", "agy":"most_remaining"}
+        status, settings, _ = s.api("PUT", "settings", {"routing_modes":modes})
+        self.assertEqual(status, 200, settings)
+        self.assertEqual(settings["routing_modes"], modes)
+        self.assertTrue(settings["hide_agy_claude_gpt_limits"])
+        self.assertIsNone(settings["routing_mode"])
+
+        def start(agent, owner, *args):
+            child = s.cli(agent, *args)
+            self.assertEqual(child.returncode, 0, child.stderr)
+            result = json.loads(child.stdout)
+            self.assertEqual(result["home"], owner["home"])
+            return result
+
+        uid = start("claude", claude[0])["argv"][1]
+        start("codex", codex[1])
+        start("agy", agy[1], "--model=claude-test")
+        for agent, reason in modes.items():
+            self.assertEqual(s.api("GET", "startups?tool="+agent)[1]["items"][0]["reason"], reason)
+        for c in claude + codex:
+            self.assertFalse((Path(c["home"]) / "quota-count").exists())
+        for c in agy:
+            self.assertTrue((Path(c["home"]) / "usage-calls").is_file())
+        start("claude", claude[0], "--resume", uid)
+        start("claude", claude[1])
+        self.assertEqual(s.api("PUT", "settings", {"routing_modes":{"claude":"priority"}})[0], 200)
+        start("claude", claude[0], "--resume", uid)
+        start("claude", claude[1])
+
     def test_acp_uses_gemini_quota_and_preserves_pinned_owner(self):
         a,b = self.profile("a"),self.profile("b")
         self.assertEqual(self.s.api("PATCH",f"accounts/{b['id']}",{"revision":b["revision"],"priority":90})[0],200)

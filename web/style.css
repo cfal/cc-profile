@@ -9,10 +9,12 @@
   --blue: light-dark(#205a8f, #93cafd);
   --paper: light-dark(#fff, #191d20);
   --wash: light-dark(#f3f6f7, #252b30);
+  --canvas: light-dark(#f6f8f9, #121618);
+  --radius: 10px;
   --danger: light-dark(#922f30, #ffb6ae);
   font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
   color: var(--ink);
-  background: var(--paper);
+  background: var(--canvas);
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -55,7 +57,7 @@ button {
   background: var(--paper);
   color: var(--ink);
   border: 1px solid var(--control-line);
-  border-radius: 5px;
+  border-radius: 7px;
 }
 button:disabled,
 button[aria-disabled="true"] {
@@ -106,6 +108,7 @@ svg {
   display: none !important;
 }
 header {
+  background: var(--paper);
   border-bottom: 1px solid var(--line);
 }
 .bar,
@@ -183,7 +186,7 @@ nav a[aria-current="page"] {
   color: var(--muted);
 }
 main {
-  padding-block: 32px 60px;
+  padding-block: 24px 56px;
 }
 .router-loading {
   width: 24px;
@@ -234,7 +237,6 @@ h3 {
 }
 .toolbar {
   padding: 12px 0;
-  border-top: 1px solid var(--line);
 }
 .toolbar > label {
   display: flex;
@@ -257,7 +259,7 @@ select {
   border: 1px solid var(--control-line);
   background: var(--paper);
   color: var(--ink);
-  border-radius: 4px;
+  border-radius: 6px;
 }
 input[type="search"] {
   width: 225px;
@@ -281,7 +283,7 @@ pre,
   gap: 0;
   background: var(--wash);
   padding: 3px;
-  border-radius: 5px;
+  border-radius: 7px;
 }
 .segments button {
   background: transparent;
@@ -297,7 +299,9 @@ pre,
 .tablewrap {
   overflow-x: auto;
   max-width: 100%;
-  border-block: 1px solid var(--line);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
 }
 table {
   border-collapse: collapse;
@@ -313,8 +317,9 @@ th {
 }
 th,
 td {
-  padding: 12px 10px;
+  padding: 12px 14px;
   vertical-align: middle;
+  font-variant-numeric: tabular-nums;
 }
 td {
   border-top: 1px solid var(--line);
@@ -369,7 +374,7 @@ td .uuid {
 .pill {
   display: inline-flex;
   align-items: center;
-  border-radius: 4px;
+  border-radius: 6px;
   padding: 2px 7px;
   font-size: 12px;
   line-height: 1.6;
@@ -416,7 +421,10 @@ td .uuid {
 .account-grid {
   display: grid;
   grid-template-columns: minmax(230px, 1fr) minmax(0, 1.7fr);
-  border-block: 1px solid var(--line);
+  overflow: clip;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
   margin-top: 14px;
 }
 .account-list {
@@ -493,59 +501,97 @@ td .uuid {
   cursor: pointer;
 }
 .switch input {
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
+  flex: none;
+  margin: 0 3px 0 0;
   accent-color: var(--green);
+}
+#dashboard-refresh {
+  width: auto;
+  margin-right: 8px;
+  font-weight: 500;
 }
 .quota-card {
   container: quota-card / inline-size;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.quota-card .icon {
+  border-color: transparent;
+  color: var(--muted);
+}
+.quota-card .sectionhead {
+  min-height: 28px;
+}
+.quota-card .sectionhead .icon {
+  margin: -4px -7px -4px 0;
+}
+.quota-body {
+  flex: 1;
+}
+.last-checked {
+  margin: 2px 0 5px;
 }
 .quota {
   display: grid;
-  grid-template-columns: minmax(60px, 0.8fr) minmax(90px, 1fr) minmax(120px, 1.2fr);
-  gap: 10px;
-  border-top: 1px solid var(--line);
-  padding: 9px 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 12px;
   align-items: center;
+  margin-top: 13px;
+}
+.quota strong {
+  font-weight: 600;
+}
+.quota-value {
+  display: contents;
+  font-weight: 600;
+}
+.quota-value > span {
+  text-align: right;
+}
+.quota-value progress,
+.quota > :last-child {
+  grid-column: 1 / -1;
+}
+.quota > :last-child {
+  font-size: 13px;
+  color: var(--muted);
 }
 .quota progress,
 .quota-bars progress {
   display: block;
   width: 100%;
-  height: 7px;
+  height: 8px;
   appearance: none;
   border: 0;
-  border-radius: 3px;
+  border-radius: 6px;
   background: var(--line);
-  --fill: var(--blue);
+  --fill: light-dark(#17856b, #70d5af);
 }
 progress::-webkit-progress-bar {
   background: var(--line);
-  border-radius: 3px;
+  border-radius: 6px;
 }
 progress::-webkit-progress-value {
   background: var(--fill);
-  border-radius: 3px;
+  border-radius: 6px;
 }
 progress::-moz-progress-bar {
   background: var(--fill);
-  border-radius: 3px;
+  border-radius: 6px;
 }
 .quota .stale-meter,
 .quota-bars .stale-meter {
   --fill: var(--muted);
 }
-.quota-value {
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.quota-value progress {
-  margin-top: 4px;
-}
 .quota-value:has(progress[value="0"]:not(.stale-meter)) {
   color: var(--danger);
 }
 .quota-meta {
+  margin-block: 7px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -572,63 +618,98 @@ progress::-moz-progress-bar {
 .reset-time .countdown {
   white-space: nowrap;
 }
-.quota time {
+.quota-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
   font-size: 13px;
 }
-@container quota-card (max-width: 480px) {
-  .quota {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-  .quota > :last-child {
-    grid-column: 1/-1;
-  }
+.quota-footer button {
+  margin-left: auto;
+  font-weight: 600;
+  color: var(--green);
+  border-color: var(--line);
 }
 .quota-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
-  gap: 12px;
-  margin-top: 12px;
+  gap: 16px;
 }
-.quota-grid > section {
-  min-width: 0;
+.quota-grid > section,
+.settings section,
+.password-form {
+  background: var(--paper);
   border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 12px 14px;
+  border-radius: var(--radius);
+  padding: 18px;
   overflow-wrap: anywhere;
 }
-.quota-grid h3 {
+.quota-grid h3,
+.quota-link {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 2px 8px;
   min-width: 0;
 }
 .quota-link {
-  display: grid;
-  min-width: 0;
   color: var(--blue);
+  font-size: 16px;
 }
 .provider-name {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
 }
-.quota-name {
-  font-size: 16px;
+.quota-link .provider-name {
+  color: var(--ink);
   font-weight: 650;
+  font-size: inherit;
+}
+.quota-name {
+  font-weight: 550;
+}
+.quota-name::before {
+  content: "/";
+  margin-right: 8px;
+  color: var(--muted);
+  font-weight: 400;
+}
+@container quota-card (min-width: 650px) {
+  .quota {
+    grid-template-columns: minmax(100px, 1fr) minmax(108px, 1fr) minmax(225px, 1.15fr);
+    gap: 4px 18px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+  .quota-value {
+    display: grid;
+    gap: 4px;
+  }
+  .quota-value > span {
+    text-align: left;
+  }
+  .quota > :last-child {
+    text-align: right;
+    grid-column: auto;
+  }
 }
 .quota-link:hover .quota-name,
 .quota-link:focus-visible .quota-name {
   text-decoration: underline;
 }
-.quota-grid .caption {
-  margin: 5px 0 10px;
-}
 #startup-logs {
   margin-top: 28px;
 }
-#startup-logs > .sectionhead {
-  margin-bottom: 10px;
+#startup-logs > .sectionhead .icon {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
 }
 .detail .row + .actions {
   margin-top: 12px;
@@ -750,7 +831,7 @@ dialog .error {
   right: 20px;
   max-width: min(420px, calc(100% - 40px));
   padding: 12px 16px;
-  border-radius: 5px;
+  border-radius: 7px;
   background: var(--ink);
   color: var(--paper);
   z-index: 5;
@@ -760,32 +841,74 @@ dialog .error {
   margin: 55px auto;
 }
 .password-form h1 {
-  margin: 18px 0 8px;
+  margin: 0 0 8px;
 }
 .password-form .field {
   margin-top: 22px;
 }
 .settings {
-  max-width: 440px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+  max-width: 1040px;
+  margin: 0 auto;
 }
-.settings section {
-  padding: 16px 0;
-  border-top: 1px solid var(--line);
+.settings section + section {
+  margin-top: 20px;
 }
 .settings h2 {
   margin-bottom: 12px;
+}
+.settings .sectionhead h2 {
+  margin-bottom: 0;
+}
+.settings .facts {
+  margin-bottom: 0;
+}
+.settings .caption:empty {
+  display: none;
+}
+.preferences .field {
+  grid-template-columns: 100px minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+}
+.preferences .field, .preferences .switch {
+  font-size: 14px;
+  font-weight: 600;
+}
+.preferences h2:not(:first-child) {
+  padding-top: 18px;
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.preferences .caption {
+  margin: 0 0 18px;
+}
+.preferences .switch + .caption {
+  margin-top: 5px;
+}
+.settings section {
+  container-type: inline-size;
+}
+@container (max-width: 415px) {
+  .preferences .field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
 }
 .details-cell {
   background: var(--wash);
   padding: 10px 20px;
 }
-@media (max-width: 760px) {
+@media (max-width: 960px) {
   .bar,
   main {
     padding-inline: 16px;
   }
   .bar {
-    gap: 15px;
+    gap: 10px;
     flex-wrap: wrap;
     padding-top: 10px;
     min-height: 0;
@@ -805,14 +928,23 @@ dialog .error {
     padding: 6px 0;
     min-height: 44px;
   }
-  .account-grid {
+  #dashboard-refresh {
+    width: 44px;
+    margin-right: 0;
+  }
+  .refresh-label {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .account-grid, .settings {
     grid-template-columns: minmax(0, 1fr);
   }
   .account-list {
     border-right: 0;
   }
   .detail {
-    padding: 16px 4px;
+    padding: 16px;
   }
   .account-list:has(.account-row:nth-child(4)) {
     max-height: 220px;
@@ -836,10 +968,33 @@ dialog .error {
   }
 }
 @media (max-width: 540px) {
+  .brand {
+    gap: 7px;
+    font-size: 17px;
+  }
+  .brandmark {
+    width: 28px;
+    height: 28px;
+  }
+  .toolbar > label {
+    display: grid;
+    grid-template-columns: 54px minmax(0, 1fr);
+    flex: 1 1 100%;
+  }
+  .toolbar select, .toolbar input {
+    width: 100%;
+    max-width: none;
+  }
+  .header-actions {
+    gap: 0;
+  }
+  .quota-grid > section, .settings section {
+    padding: 14px;
+  }
   nav a {
     flex-direction: column;
     gap: 1px;
-    font-size: 13px;
+    font-size: clamp(11px, 3.45vw, 13px);
   }
   button, input:not([type="checkbox"]), select, .switch,
   .segments button, .icon, td .icon {
@@ -869,7 +1024,7 @@ dialog .error {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px 16px;
-    padding: 12px 4px;
+    padding: 12px;
   }
   .records tbody tr + tr {
     border-top: 1px solid var(--line);

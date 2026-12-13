@@ -761,12 +761,12 @@ class Service(unittest.TestCase):
                 db.execute(f"ALTER TABLE tools ADD COLUMN {name} TEXT")
             db.execute("UPDATE tools SET cursor=?,link_root=?,outer_path=?,projected=? WHERE tool='codex'",
                        (first["id"], str(root), str(outer), str(entry.relative_to(provider))))
-            db.execute("UPDATE settings SET routing_mode='round_robin'")
+            db.executescript((ROOT/"tests/fixtures/v18_settings.sql").read_text())
             db.execute("PRAGMA user_version=8")
         self.start()
         self.session = self.api("POST","login",{"password":self.password})[1]["session"]
         with closing(sqlite3.connect(db_path)) as db:
-            self.assertEqual([col[1] for col in db.execute("PRAGMA table_info(tools)")], ["tool","cursor"])
+            self.assertEqual([col[1] for col in db.execute("PRAGMA table_info(tools)")], ["tool","cursor","routing_mode"])
             self.assertEqual(db.execute("SELECT cursor FROM tools WHERE tool='codex'").fetchone(), (first["id"],))
         self.assertNotIn("compatibility", self.api("GET","accounts?tool=codex")[1])
         self.assertEqual(self.api("PUT","compatibility/codex",{})[0], 404)
@@ -778,7 +778,9 @@ class Service(unittest.TestCase):
     def test_routing_settings_and_account_priorities_survive_restart(self):
         for method in ["GET", "PUT"]:
             self.assertEqual(self.api(method,"settings",{"routing_mode":"priority"},{"X-CCP-Session":""})[0],403)
-        self.assertEqual(self.api("GET","settings")[:2],(200,{"routing_mode":"earliest_expiry_most_remaining"}))
+        default = "earliest_expiry_most_remaining"
+        self.assertEqual(self.api("GET","settings")[:2],(200,{"routing_mode":default,
+            "routing_modes":dict.fromkeys(("claude","codex","agy"), default), "hide_agy_claude_gpt_limits":True}))
         for mode in ["most_remaining","least_remaining","earliest_expiry_most_remaining","earliest_expiry_least_remaining","round_robin","priority"]:
             body = {"routing_mode":mode}
             self.assertEqual(self.api("PUT","settings",body)[:2],(200,body))
@@ -800,13 +802,36 @@ class Service(unittest.TestCase):
         status, login, _ = self.api("POST","login",{"password":self.password})
         self.assertEqual(status,200)
         self.session = login["session"]
-        self.assertEqual(self.api("GET","settings")[1],{"routing_mode":"priority"})
+        self.assertEqual(self.api("GET","settings")[1]["routing_modes"],dict.fromkeys(("claude","codex","agy"),"priority"))
         self.assertEqual([c["priority"] for c in self.api("GET","accounts?tool=codex")[1]["items"]],[0,99])
         # Exercise the real client's validation of the new-session decision.
         p = self.cli("codex")
         self.assertEqual(p.returncode,0,p.stderr)
         row = self.api("GET","startups")[1]["items"][0]
         self.assertEqual((row["config_id"], row["reason"]), (high["id"], "priority"))
+
+    def test_agent_settings_are_partial_atomic_and_persisted(self):
+        choices = {"claude":"priority", "codex":"most_remaining", "agy":"least_remaining"}
+        hide = "hide_agy_claude_gpt_limits"
+        self.assertEqual(self.api("PUT","settings",{"routing_modes":choices})[0], 200)
+        self.assertEqual(self.api("PUT","settings",{hide:False})[0], 200)
+        choices["codex"] = "round_robin"
+        expected = {"routing_modes":choices, hide:False, "routing_mode":None}
+        self.assertEqual(self.api("PUT","settings",{"routing_modes":{"codex":"round_robin"}})[:2], (200,expected))
+        for invalid in [{"routing_modes":v} for v in (
+                {}, None, [], {"unknown":"priority"}, {"agy":None}, {"codex":"earliest_expiry"},
+                {"claude":"most_remaining", "codex":True})] + [
+                {hide:True,"routing_modes":{"claude":"invalid"}}, {hide:1}, {hide:"false"}, {hide:None},
+                {"routing_mode":"priority","routing_modes":choices}, {"wrong":True}]:
+            self.assertEqual(self.api("PUT","settings",invalid)[0], 400, invalid)
+            self.assertEqual(self.api("GET","settings")[1], expected)
+        self.stop()
+        self.start()
+        self.session = self.api("POST","login",{"password":self.password})[1]["session"]
+        self.assertEqual(self.api("GET","settings")[1], expected)
+        self.assertEqual(self.api("PUT","settings",{"routing_mode":"round_robin"})[0], 200)
+        self.assertEqual(self.api("GET","settings")[1],
+                         {"routing_modes":dict.fromkeys(choices,"round_robin"), "routing_mode":"round_robin", hide:False})
 
     def test_concurrent_codex_launches_wait_for_one_refresh_before_choosing(self):
         from concurrent.futures import ThreadPoolExecutor

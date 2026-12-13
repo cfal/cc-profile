@@ -512,7 +512,9 @@ pub fn should_refresh_quota(store: &Store, build: &Build, req: &Request) -> Resu
     }
     let accounts = {
         let db = store.db()?;
-        if !routing_mode(&db)?.uses_remaining() || Prior::find(&db, &req.request_id)?.is_some() {
+        if !routing_mode(&db, &req.tool)?.uses_remaining()
+            || Prior::find(&db, &req.request_id)?.is_some()
+        {
             return Ok(false);
         }
         if let Intent::ClaudeStreamNew(id) = &i.intent
@@ -639,7 +641,7 @@ pub fn launch(store: &Store, build: &Build, req: &Request) -> Result<Plan> {
         }).unwrap_or("unsupported");
         let mut id = invocation.and_then(|i| i.intent.id()).map(str::to_owned);
         let mode = if invocation.is_some_and(|i| i.intent.rotates()) {
-            routing_mode(db)?
+            routing_mode(db, &req.tool)?
         } else {
             RoutingMode::RoundRobin
         };

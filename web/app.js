@@ -44,8 +44,8 @@ const ready = {
   unsupported_build: "Native executable unavailable or mismatched",
 };
 const routingModes = {
-  earliest_expiry_most_remaining: "Earliest expiry, most quota remaining",
-  earliest_expiry_least_remaining: "Earliest expiry, least quota remaining",
+  earliest_expiry_most_remaining: "Earliest reset, most left",
+  earliest_expiry_least_remaining: "Earliest reset, least left",
   most_remaining: "Most quota remaining",
   least_remaining: "Least quota remaining",
   round_robin: "Round robin",
@@ -270,6 +270,7 @@ function passwordForm() {
   resetDialog?.close();
   resetAttempts.clear();
   readDashboardQuotas = null;
+  $("#dashboard-refresh")?.remove();
   selectedIdentity = null;
   accountQuota = null;
   accountRefresh = null;
@@ -357,28 +358,60 @@ function changePasswordForm() {
     el("p", {id: "change-hint", class: "caption"}, "Use at least 4 characters. Changing the password signs out all sessions."),
     error, submit);
 }
-async function loadRouting(container) {
-  container.replaceChildren(text("Loading routing mode…"));
+async function loadPreferences(container) {
+  container.replaceChildren(text("Loading settings…"));
   try {
-    const settings = await api("settings");
-    const mode = select(Object.entries(routingModes), settings.routing_mode, {required: true});
-    const save = el("button", {type: "submit"}, "Save routing mode");
+    let saved = await api("settings");
+    const modes = Object.entries(names).map(([tool, name]) => {
+      const control = select(Object.entries(routingModes), saved.routing_modes[tool],
+        {required: true, "aria-label": name + " routing mode"});
+      return {tool, control, label: field(name, control)};
+    });
+    const hide = el("input", {type: "checkbox", checked: saved.hide_agy_claude_gpt_limits,
+      "aria-describedby": "limits-hint"});
+    const save = el("button", {type: "submit", class: "primary", disabled: true}, "Save settings");
     const error = el("p", {class: "error", role: "alert", hidden: true});
-    container.replaceChildren(el("form", {onsubmit: async (e) => {
+    function changes() {
+      const patch = {}, modesChanged = {};
+      for (const {tool, control} of modes) {
+        if (control.value !== saved.routing_modes[tool]) modesChanged[tool] = control.value;
+      }
+      if (Object.keys(modesChanged).length) patch.routing_modes = modesChanged;
+      if (hide.checked !== saved.hide_agy_claude_gpt_limits) patch.hide_agy_claude_gpt_limits = hide.checked;
+      return patch;
+    }
+    const dirty = () => { save.disabled = !Object.keys(changes()).length; };
+    const preferences = el("form", {class: "preferences", onchange: dirty, onsubmit: async (e) => {
       e.preventDefault();
-      save.disabled = mode.disabled = true;
+      if (save.disabled) return;
+      save.disabled = hide.disabled = true;
+      for (const {control} of modes) control.disabled = true;
       error.hidden = true;
       try {
-        mode.value = (await api("settings", "PUT", {routing_mode: mode.value})).routing_mode;
-        notice("Routing mode saved.");
+        saved = await api("settings", "PUT", changes());
+        for (const {tool, control} of modes) control.value = saved.routing_modes[tool];
+        hide.checked = saved.hide_agy_claude_gpt_limits;
+        if (container.isConnected) notice("Settings saved.");
       } catch (err) {
         error.textContent = err.message;
         error.hidden = false;
-      } finally { save.disabled = mode.disabled = false; }
-    }}, field("Routing mode", mode), error, save));
+      } finally {
+        hide.disabled = false;
+        for (const {control} of modes) control.disabled = false;
+        dirty();
+      }
+    }},
+      el("h2", {}, "New chats"),
+      el("p", {class: "caption"}, "Choose how each agent selects an account. Resumes stay with the original account."),
+      modes.map(m => m.label),
+      el("h2", {}, "Quota display"),
+      el("label", {class: "switch"}, hide, "Hide Antigravity Claude and GPT limits"),
+      el("p", {class: "caption", id: "limits-hint"}, "Applies to Dashboard and Accounts. Routing still checks these limits."),
+      error, save);
+    container.replaceChildren(preferences);
   } catch (err) {
     container.replaceChildren(el("p", {class: "error", role: "alert"}, err.message),
-      btn("Retry", () => loadRouting(container), "refresh-cw"));
+      btn("Retry", () => loadPreferences(container), "refresh-cw"));
   }
 }
 function binaryVersions() {
@@ -402,12 +435,11 @@ function binaryVersions() {
     el("div", {class: "sectionhead"}, el("h2", {id: "versions-heading"}, "Binary versions"), refresh.button), list, status);
 }
 async function settings(ver) {
-  const routing = el("div");
-  const content = el("div", {class: "settings"},
-    el("section", {}, el("h2", {}, "New chats"), routing),
-    binaryVersions(),
-    !authDisabled && el("section", {}, el("h2", {}, "Panel password"), changePasswordForm()));
-  await loadRouting(routing);
+  const preferences = el("section");
+  const content = el("div", {class: "settings"}, preferences,
+    el("div", {}, binaryVersions(),
+      !authDisabled && el("section", {}, el("h2", {}, "Panel password"), changePasswordForm())));
+  await loadPreferences(preferences);
   if (ver === version) main.replaceChildren(content);
 }
 function empty(heading, description, action) {
@@ -462,11 +494,13 @@ async function logs(view, params, ver, enter) {
     result = params.get("state") || "";
   const q = new URLSearchParams(params);
   if (cursors.at(-1)) q.set("before", cursors.at(-1));
-  const [page, profiles] = await Promise.all([
+  const [page, profiles, prefs] = await Promise.all([
     api((sessions ? "sessions" : "startups") + "?" + q),
     loadProfiles(),
+    !sessions && enter && api("settings"),
   ]);
   if (ver !== version) return;
+  if (prefs) hideAgyLimits = prefs.hide_agy_claude_gpt_limits;
   const configs = profiles.filter((c) => !t || c.tool === t);
   function filter(k, v) {
     const next = Object.fromEntries(params);
@@ -722,6 +756,17 @@ function accountForm(filter, c) {
     },
   );
 }
+let hideAgyLimits = true;
+function visibleWindows(c) {
+  const windows = c.quota.snapshot?.windows || [];
+  return c.tool === "agy" && hideAgyLimits
+    ? windows.filter(w => w.pool !== "Claude and GPT models")
+    : windows;
+}
+function providerLabel(c) {
+  const plan = c.quota.snapshot?.plan;
+  return names[c.tool] + (plan ? " (" + plan + ")" : "");
+}
 function quotaText(q) {
   if (q.loading) return "Checking quota";
   if (q.stale) return "Stale";
@@ -734,36 +779,32 @@ function quotaMeter(w, stale) {
     "aria-label": w.label + " remaining", title: w.label + ": " + percent(value) + " left"});
 }
 function resetTime(ms) {
-  if (ms == null) return text("Reset unknown", "caption");
+  const d = new Date(ms);
+  if (ms == null || Number.isNaN(d.getTime())) return text("Reset unknown", "caption");
+  const attrs = {class: "reset-time", datetime: d.toISOString(), title: d.toLocaleString()};
   const mins = Math.ceil((ms - Date.now()) / 60000);
+  if (mins <= 0) return el("time", attrs, "Reset due " + fmt(ms));
   let delta;
-  if (mins <= 0) delta = "reset time passed";
-  else if (mins >= 1440) delta = "in " + Math.ceil(mins / 1440) + "d";
+  if (mins >= 1440) delta = "in " + Math.ceil(mins / 1440) + "d";
   else if (mins >= 60) delta = "in " + Math.ceil(mins / 60) + "h";
   else delta = "in " + mins + " min";
-  const d = new Date(ms);
-  return Number.isNaN(d.getTime())
-    ? text("Reset unknown")
-    : el("time", {class: "reset-time", datetime: d.toISOString(), title: d.toLocaleString()},
-        el("span", {}, fmt(ms)), " ", el("span", {class: mins > 0 ? "countdown" : ""}, "· " + delta));
+  return el("time", attrs,
+    el("span", {}, "Resets " + fmt(ms)), " ", el("span", {class: "countdown"}, "· " + delta));
 }
-function quotaDetails(q, tool) {
+function quotaDetails(q, windows, dashboard) {
   const s = q.snapshot, details = document.createDocumentFragment();
   const status = (!q.success_ms || q.loading || q.stale || q.status !== "fresh") && [
     quotaText(q), q.stale && q.loading && "Stale",
     q.stale && q.status !== "fresh" && (quotaStates[q.status] || "Unavailable"),
   ].filter(Boolean).join(" · ");
-  const meta = [
-    s && tool === "agy" && "Model-pool limits",
-    s?.plan,
-    q.success_ms && (tool === "claude" ? "CLI checked " : "Last checked ") + fmt(q.success_ms),
-    !q.loading && q.status !== "fresh" && q.retry_ms > Date.now() && "Retry after " + new Date(q.retry_ms).toLocaleTimeString(),
-  ].filter(Boolean).join(" · ");
-  let statusColor = "";
-  if (q.loading) statusColor = "blue";
-  else if (q.stale || q.status !== "not_checked") statusColor = "amber";
-  details.append(el("p", {class: "caption quota-meta"}, status && pill(status, statusColor), meta));
-  for (const w of s?.windows || []) {
+  if (status) {
+    const color = q.loading ? "blue" : q.stale || q.status !== "not_checked" ? "amber" : "";
+    const retry = !q.loading && q.status !== "fresh" && q.retry_ms > Date.now();
+    details.append(el("div", {class: "quota-meta caption"}, pill(status, color),
+      retry && "Retry after " + new Date(q.retry_ms).toLocaleTimeString()));
+  }
+  if (q.success_ms) details.append(el("div", {class: "last-checked caption"}, "Last checked " + fmt(q.success_ms)));
+  for (const w of windows) {
     const remaining = 100 - w.used_pct;
     details.append(
       el(
@@ -773,25 +814,16 @@ function quotaDetails(q, tool) {
         el(
           "div",
           {class: "quota-value"},
-          percent(remaining) + " left",
+          el("span", {}, percent(remaining) + " left"),
           quotaMeter(w, q.stale),
         ),
         resetTime(w.reset_at_ms),
       ),
     );
   }
-  if (s && !s.windows.length) details.append(el("p", {}, "No windows reported"));
-  if (s?.earned_resets != null)
-    details.append(el("p", {}, "Earned resets available: " + s.earned_resets));
-  if (s?.credits) {
-    const credits = s.credits;
-    let balance;
-    if (credits.unlimited) balance = "Unlimited";
-    else if (credits.balance != null) balance = credits.balance;
-    else balance = credits.has_credits ? "Available" : "Not available";
-    details.append(el("p", {}, "Credits: " + balance));
-  }
-  if (s?.spend_control) {
+  if (s && !windows.length) details.append(el("p", {class: "caption"},
+    s.windows.length ? "All reported limits are hidden in Settings." : "No windows reported"));
+  if (!dashboard && s?.spend_control) {
     const v = s.spend_control;
     let remaining;
     if (v.remaining_pct != null) remaining = percent(v.remaining_pct) + " left";
@@ -989,25 +1021,36 @@ function openResetGrants(c) {
 }
 function quotaCard(c, {showProfile = false, refreshed = render} = {}) {
   const route = location.hash;
-  const accountName = showProfile && el("span", {class: "quota-name"});
+  const provider = showProfile && text("", "provider-name");
+  const accountName = showProfile && text("", "quota-name");
   const link = showProfile && el("a", {class: "quota-link", href: "#accounts?tool=" + c.tool + "&id=" + c.id},
-    text(names[c.tool], "provider-name"), accountName);
+    provider, accountName);
   const badge = showProfile && pill("Disabled");
   let displayedQuota;
   const refresh = refreshControl("Refresh quota", async () => {
     await api("accounts/" + c.id + "/quota/refresh", "POST", {});
     await refreshed();
   });
-  const body = el("div");
+  const body = el("div", {class: "quota-body"});
+  const credits = text("", "credits");
+  const resetLabel = c.tool === "codex" && el("span");
+  const resets = resetLabel && btn(resetLabel, () => {
+    if (section.isConnected && (showProfile ? locationState().view === "dashboard" : location.hash === route))
+      openResetGrants(c);
+  }, "layers");
   const section = el("section", {class: "quota-card"}, el("div", {class: "sectionhead"},
     el("h3", {}, showProfile ? [link, badge] : "Quota & resets"), refresh.button), body,
-    c.tool === "codex" && btn("List reset grants", () => {
-      if (section.isConnected && (showProfile ? locationState().view === "dashboard" : location.hash === route))
-        openResetGrants(c);
-    }, "layers"));
+    resets && el("div", {class: "quota-footer"}, credits, resets));
   function update(profile) {
     c = profile;
     if (link) {
+      const label = providerLabel(c);
+      if (provider.textContent !== label) {
+        provider.textContent = label;
+        const plan = c.quota.snapshot?.plan;
+        if (plan) link.setAttribute("aria-description", "Plan: " + plan);
+        else link.removeAttribute("aria-description");
+      }
       if (accountName.textContent !== profile.label) {
         accountName.textContent = profile.label;
         link.setAttribute("aria-label", names[profile.tool] + " / " + profile.label);
@@ -1020,7 +1063,17 @@ function quotaCard(c, {showProfile = false, refreshed = render} = {}) {
     // Keep the previous reading (including a text selection) intact during background polls.
     const signature = JSON.stringify(reading);
     if (q.loading && signature === displayedQuota) return;
-    body.replaceChildren(quotaDetails(reading, profile.tool));
+    body.replaceChildren(quotaDetails(reading, visibleWindows(c), showProfile));
+    if (resets) {
+      const count = reading.snapshot?.earned_resets;
+      resetLabel.textContent = count == null ? "Use resets" : "Use resets (" + count + ")";
+      const balance = reading.snapshot?.credits;
+      credits.hidden = !balance;
+      if (balance) {
+        const value = balance.unlimited ? "Unlimited" : balance.balance ?? (balance.has_credits ? "Available" : "Not available");
+        credits.textContent = "Credits: " + value;
+      }
+    }
     displayedQuota = signature;
   }
   update(c);
@@ -1030,12 +1083,14 @@ function openDashboard(profiles) {
   const grid = el("div", {class: "quota-grid"});
   const cards = new Map();
   const empty = el("p", {}, "No profiles yet. ", el("a", {href: "#accounts"}, "Add a profile"));
-  const all = refreshControl("Refresh enabled quotas", async (staleOnly = false) => {
+  const all = refreshControl("Refresh all enabled quotas", async (staleOnly = false) => {
     await api("quota/refresh", "POST", {stale_only: staleOnly});
     await read();
   });
-  const overview = el("section", {"aria-labelledby": "quota-heading"},
-    el("div", {class: "sectionhead"}, el("h2", {id: "quota-heading"}, "Account quotas"), all.button), grid, empty);
+  const overview = el("section", {"aria-label": "Account quotas"}, grid, empty);
+  all.button.id = "dashboard-refresh";
+  all.button.append(text("Refresh all", "refresh-label"));
+  $(".header-actions").prepend(all.button);
   const log = el("section", {id: "startup-logs", "aria-labelledby": "logs-heading"});
   main.replaceChildren(overview, log);
 
@@ -1242,8 +1297,9 @@ async function accounts(params, ver, enter) {
     showLoading("Loading " + (names[filter] || "all") + " accounts", el("div", {class: "account-toolbar"}, tabs));
   }
   lastProvider = filter;
-  const items = await loadProfiles(filter);
+  const [items, prefs] = await Promise.all([loadProfiles(filter), enter && api("settings")]);
   if (ver !== version) return;
+  if (prefs) hideAgyLimits = prefs.hide_agy_claude_gpt_limits;
   const c = items.find((c) => String(c.id) === params.get("id")) || items[0];
   checkResetProfile(c ? [c] : []);
   if (!c) selectedIdentity = null;
@@ -1252,10 +1308,16 @@ async function accounts(params, ver, enter) {
   const list = el("div", { class: "account-list", "aria-label": "Registered configs" });
   for (const a of items) {
     const q = a.quota;
-    const windows = (q.snapshot?.windows || [])
+    const visible = visibleWindows(a);
+    const windows = visible
       .filter((w) => w.kind === (a.tool === "agy" ? "model" : "account") && Number.isFinite(w.used_pct)).slice(0, 2);
-    const summary = windows.map((w) => w.label + " " + percent(100 - w.used_pct) + " left")
-      .join(" · ");
+    let summary = quotaText(q);
+    if (windows.length) {
+      summary = (q.stale ? "Stale · " : "") + windows
+        .map((w) => w.label + " " + percent(100 - w.used_pct) + " left").join(" · ");
+    } else if (q.snapshot) {
+      summary = !visible.length && q.snapshot.windows.length ? "Limits hidden in Settings" : "No quota windows";
+    }
     list.append(
       el(
         "button",
@@ -1265,7 +1327,7 @@ async function accounts(params, ver, enter) {
           "aria-pressed": String(a.id === c.id),
           onclick: () => go("accounts", { tool: filter, id: a.id }),
         },
-        !filter && text(names[a.tool], "provider-name"),
+        (!filter || q.snapshot?.plan) && text(providerLabel(a), "provider-name"),
         el(
           "span",
           { class: "row" },
@@ -1274,14 +1336,7 @@ async function accounts(params, ver, enter) {
           pill(a.enabled ? "Enabled" : "Disabled", a.enabled ? "green" : ""),
         ),
         windows.length > 0 && el("span", {class: "quota-bars"}, windows.map((w) => quotaMeter(w, q.stale))),
-        text(
-          summary
-            ? (q.stale ? "Stale · " : "") + summary
-            : !q.snapshot
-              ? quotaText(q)
-              : "No quota windows",
-          "caption",
-        ),
+        text(summary, "caption"),
       ),
     );
   }
@@ -1335,7 +1390,7 @@ async function accounts(params, ver, enter) {
       el(
         "div",
         { class: "detail-heading" },
-        el("div", {}, !filter && text(names[c.tool], "provider-name"), el("h2", {}, c.label)),
+        el("div", {}, (!filter || c.quota.snapshot?.plan) && text(providerLabel(c), "provider-name"), el("h2", {}, c.label)),
         el(
           "div",
           { class: "actions" },
@@ -1395,7 +1450,10 @@ async function render() {
     accountQuota = null;
     accountRefresh = null;
   }
-  if (view !== "dashboard") readDashboardQuotas = null;
+  if (view !== "dashboard") {
+    readDashboardQuotas = null;
+    $("#dashboard-refresh")?.remove();
+  }
   lastView = view;
   $("nav").hidden = false;
   $(".logout").hidden = authDisabled;
