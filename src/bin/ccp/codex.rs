@@ -42,7 +42,7 @@ fn child_command(binary: &Path) -> Command {
     cmd
 }
 fn command(binary: &Path, argv: &[String], plan: &Plan) -> Command {
-    let exec = NativeExec::new(binary, "codex", argv, plan);
+    let exec = NativeExec::new(binary, "codex", argv, Some(plan));
     let mut cmd = child_command(binary);
     unsafe {
         cmd.pre_exec(move || Err(exec.exec()));

@@ -69,7 +69,9 @@ class GarconClaude(unittest.TestCase):
         self.assertEqual(s.api("PUT", "current/claude", {"config_id":other["id"]})[0], 200)
         alias = s.root/"claude"
         alias.symlink_to(svc.LAUNCHER)
+        (s.root/"caller").mkdir()
         env = dict(s.env, PATH=str(s.root) + ":" + s.env["PATH"], CLAUDECODE="test-nesting",
+                   CLAUDE_CONFIG_DIR=str(s.root/"caller"),
                    FIXTURE_SRC=str(Path(GARCON).resolve()/"server-agents/claude/src"),
                    FIXTURE_ALIAS=str(alias))
         p = subprocess.run([shutil.which("bun"), "--no-install", Path(__file__).with_name("garcon-claude.mjs")],
@@ -81,8 +83,8 @@ class GarconClaude(unittest.TestCase):
         self.assertEqual([(r["native_id"], r["config_id"], r["evidence"]) for r in rows],
                          [(uid, first["id"], "assigned")])
         rows = s.api("GET", "startups?tool=claude")[1]["items"]
-        self.assertEqual((rows[0]["state"], rows[0]["reason"]), ("denied", "identity_override"))
-        self.assertEqual([(r["intent"], r["config_id"]) for r in rows[1:] if r["intent"] != "misc"],
+        self.assertFalse(any(r["state"] == "denied" for r in rows))
+        self.assertEqual([(r["intent"], r["config_id"]) for r in rows if r["intent"] != "misc"],
                          [("print", first["id"]), ("resume", first["id"]), ("print", other["id"]),
                           ("new", first["id"])])
         self.assertNotIn("Claude Code asks a person", str(rows))

@@ -2,6 +2,10 @@ use crate::types::{Error, Result};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod endpoint;
+use endpoint::CodexEndpoint;
+pub use endpoint::{codex_external_endpoint, http_endpoint};
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Intent {
     New,
@@ -49,6 +53,12 @@ impl Invocation {
     }
 }
 pub fn codex_stdio_command(args: &[String]) -> Result<(Intent, Vec<String>)> {
+    parse_stdio(args, None)
+}
+fn parse_stdio(
+    args: &[String],
+    mut endpoint: Option<&mut CodexEndpoint>,
+) -> Result<(Intent, Vec<String>)> {
     let mut it = args.iter().map(String::as_str);
     if it.next() != Some("app-server") {
         return Err(unsupported());
@@ -58,7 +68,7 @@ pub fn codex_stdio_command(args: &[String]) -> Result<(Intent, Vec<String>)> {
     let mut stdio = false;
     while let Some(flag) = it.next() {
         match flag {
-            "--stdio" if !stdio => stdio = true,
+            "--stdio" if !stdio && endpoint.is_none() => stdio = true,
             "--listen=stdio://" if !stdio => {
                 stdio = true;
                 argv.push(flag.into());
@@ -67,7 +77,7 @@ pub fn codex_stdio_command(args: &[String]) -> Result<(Intent, Vec<String>)> {
                 stdio = true;
                 argv.extend([flag.into(), "stdio://".into()]);
             }
-            "--for-session" if intent == Intent::New => {
+            "--for-session" if intent == Intent::New && endpoint.is_none() => {
                 intent = Intent::Resume(native_id(it.next().unwrap_or(""))?)
             }
             "--config" => {
@@ -77,7 +87,8 @@ pub fn codex_stdio_command(args: &[String]) -> Result<(Intent, Vec<String>)> {
                     "features.goals=false"
                         | "features.wake_on_agent_messages=false"
                         | "features.default_mode_request_user_input=true"
-                ) {
+                ) && !endpoint.as_deref_mut().is_some_and(|e| e.insert(value))
+                {
                     return Err(unsupported());
                 }
                 argv.extend([flag.into(), value.into()]);
@@ -304,6 +315,14 @@ fn agy_terminal(args: &[String]) -> Result<(Intent, bool, Option<&'static str>)>
     ))
 }
 pub fn classify(tool: &str, args: &[String], cwd: &Path) -> Result<Invocation> {
+    parse_invocation(tool, args, cwd, None)
+}
+fn parse_invocation(
+    tool: &str,
+    args: &[String],
+    cwd: &Path,
+    mut endpoint: Option<&mut CodexEndpoint>,
+) -> Result<Invocation> {
     if tool == "agy" {
         let (intent, agy_tui, agy_text_stdin, agy_pool) = if matches!(args, [a] if matches!(a.as_str(), "--version" | "--help" | "models"))
             || matches!(args, [a,b] if a=="acp" && b=="--help")
@@ -344,7 +363,7 @@ pub fn classify(tool: &str, args: &[String], cwd: &Path) -> Result<Invocation> {
         && !matches!(args.get(1).map(String::as_str), Some("--help" | "-h"))
     {
         return Ok(Invocation {
-            intent: codex_stdio_command(args)?.0,
+            intent: parse_stdio(args, endpoint)?.0,
             agy_pool: None,
             agy_tui: false,
             agy_text_stdin: false,
@@ -432,8 +451,9 @@ pub fn classify(tool: &str, args: &[String], cwd: &Path) -> Result<Invocation> {
                 }
             }
             (false, "--config") if matches!(words.first(), Some(("exec" | "e", true))) => {
+                let entry = value()?;
                 if !matches!(
-                    value()?,
+                    entry,
                     "service_tier=\"default\""
                         | "approval_policy=\"never\""
                         | "approval_policy=\"on-request\""
@@ -443,7 +463,8 @@ pub fn classify(tool: &str, args: &[String], cwd: &Path) -> Result<Invocation> {
                         | "model_reasoning_effort=\"xhigh\""
                         | "model_reasoning_effort=\"max\""
                         | "model_reasoning_effort=\"ultra\""
-                ) {
+                ) && !endpoint.as_deref_mut().is_some_and(|e| e.insert(entry))
+                {
                     return Err(unsupported());
                 }
                 exec_config = true;

@@ -115,10 +115,10 @@ class Native(unittest.TestCase):
         env = dict(self.s.env, TERM="xterm-256color", TERM_PROGRAM="vscode",
                    TERM_PROGRAM_VERSION="1.99.0", NO_PROXY="*", no_proxy="*")
 
-        async def exchange(extra, method, params):
+        async def exchange(extra, method, params, child_env=env):
             proc = await asyncio.create_subprocess_exec(
                 test_service.LAUNCHER, "codex", "app-server", "--listen", "stdio://", *extra,
-                cwd=self.s.root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                cwd=self.s.root, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL)
             frames = []
             def send(frame):
@@ -146,6 +146,22 @@ class Native(unittest.TestCase):
                     await proc.wait()
             self.assertEqual([f["id"] for f in frames if "result" in f or "error" in f], [1, 2])
             return hello, result
+
+        caller = self.s.root / "caller"
+        caller.mkdir()
+        custom = ["--config", 'model_provider="garcon_x"', "--config",
+                  'model_providers={garcon_x = {name = "Fixture", base_url = "http://127.0.0.1:1/v1", '
+                  'wire_api = "responses", requires_openai_auth = false, supports_websockets = false, '
+                  'env_key = "GARCON_CODEX_PROVIDER_API_KEY_X"}}',
+                  "--config", "features.goals=false", "--config", "features.wake_on_agent_messages=false",
+                  "--config", "features.default_mode_request_user_input=true"]
+        direct, result = asyncio.run(exchange(custom, "thread/start", {"model":"fixture","cwd":str(self.s.root)},
+                                              dict(env, CODEX_HOME=str(caller), GARCON_CODEX_PROVIDER_API_KEY_X="fixture")))
+        self.assertEqual(direct["codexHome"], str(caller))
+        self.assertEqual(result["thread"]["modelProvider"], "garcon_x")
+        self.assertTrue(Path(result["thread"]["path"]).is_relative_to(caller / "sessions"))
+        self.assertEqual(self.s.api("GET", "startups")[1]["items"], [])
+        self.assertEqual(self.s.api("GET", "sessions")[1]["items"], [])
 
         public, new = asyncio.run(exchange([], "thread/start", {"ephemeral":False,"cwd":str(self.s.root)}))
         uid = new["thread"]["id"]
