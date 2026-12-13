@@ -1,6 +1,7 @@
 """Garcon-style endpoint launches through CCP with disposable native homes."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -15,6 +16,8 @@ tool = pathlib.Path(sys.argv[0]).name
 if sys.argv[1:] == ["--version"]:
     print("2.1.346 (Claude Code)" if tool == "claude" else "codex-cli 0.177.4")
     sys.exit()
+if os.getenv("FIXTURE_STARTED"):
+    pathlib.Path(os.environ["FIXTURE_STARTED"]).touch()
 home = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR" if tool == "claude" else "CODEX_HOME"])
 assert "CCP_LAUNCH_ID" not in os.environ and "CCP_OBSERVE_TICKET" not in os.environ
 assert os.environ["HTTP_PROXY"] == "http://caller.invalid:8080"
@@ -143,7 +146,8 @@ class Endpoints(unittest.TestCase):
         self.assertNotIn(external, [r["native_id"] for r in sessions])
 
     def test_endpoints_run_without_router_and_keep_native_arguments(self):
-        offline = dict(CC_PROFILE_RUNTIME_PATH=str(self.s.root / "absent"))
+        offline = dict(CC_PROFILE_RUNTIME_PATH=str(self.s.root / "absent"),
+                       CCP_DIRECT_EXEC_PID=str(os.getpid()))
         self.invoke("claude", ["-p", "hello"], offline | {"ANTHROPIC_BASE_URL":"http://localhost:8080"})
         self.invoke("claude", ["--print", "--no-session-persistence", "-p", "hello"], offline | self.claude)
         codex = offline | self.codex
@@ -156,6 +160,35 @@ class Endpoints(unittest.TestCase):
                               "--model", "model-x", *CATALOG, *PROVIDER, "--config", 'approval_policy="never"',
                               "--config", 'service_tier="default"', "-"], codex)
         self.invoke("codex", [*server, *flags, *CATALOG], dict(offline, OPENAI_BASE_URL="https://fixture.invalid/v1"), code=1)
+
+    def test_direct_dispatch_stops_at_second_launcher(self):
+        root = self.s.root
+        aliases = root / "aliases"
+        aliases.mkdir()
+        copy = shutil.copy2(svc.LAUNCHER, aliases / "ccp")
+        started = root / "native-started"
+        offline = dict(self.env, PATH=os.pathsep.join([str(root), str(aliases), self.s.env["PATH"]]),
+                       CC_PROFILE_RUNTIME_PATH=str(root / "absent"), FIXTURE_STARTED=str(started))
+        for tool, args, env in [
+            ("claude", ["-p", "hello"], self.claude),
+            ("codex", ["app-server", "--listen", "stdio://", *PROVIDER], self.codex),
+        ]:
+            with self.subTest(tool=tool):
+                (aliases / tool).symlink_to(copy)
+                p = subprocess.run([tool, *args], cwd=root, env=offline | env, input="",
+                                   capture_output=True, text=True, timeout=2)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("launcher", p.stderr.lower())
+                self.assertFalse(started.exists())
+
+    def test_codex_storage_override_blocks_valid_custom_provider(self):
+        started = self.s.root / "native-started"
+        env = dict(self.codex, CODEX_SQLITE_HOME=str(self.s.root / "other"),
+                   FIXTURE_STARTED=str(started))
+        self.invoke("codex", ["app-server", "--listen", "stdio://", *PROVIDER], env, code=1)
+        self.assertFalse(started.exists())
+        rows = self.s.api("GET", "startups?tool=codex")[1]["items"]
+        self.assertEqual([r["reason"] for r in rows], ["unsupported_invocation"])
 
     def test_unrelated_overrides_and_profile_login_remain_managed(self):
         account = self.s.account("claude", "login")
