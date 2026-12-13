@@ -18,20 +18,24 @@ class DeferredCodex(unittest.TestCase):
         self.a, self.b = [self.s.account("codex", label) for label in ("account-A", "account-B")]
         self.s.api("PUT", "current/codex", {"config_id": self.b["id"]})
 
-    def connection(self, *calls):
+    def connection(self, *calls, env=None, hello_out=None, stderr_out=None):
         frames = [{"id":"hello","method":"initialize","params":{"clientInfo":{"name":"garcon","version":"1"},
                   "capabilities":{"experimentalApi":True,"requestAttestation":False}}}, {"method":"initialized"}]
         frames.extend({"id":n, "method":method, "params":params} for n,(method,params) in enumerate(calls))
         args = ["app-server","--listen","stdio://","--config","features.goals=false",
                 "--config","features.wake_on_agent_messages=false",
                 "--config","features.default_mode_request_user_input=true"]
-        p = subprocess.run([svc.LAUNCHER,"codex",*args], env=self.s.env, cwd=self.s.root,
-                           input="".join(json.dumps(f)+"\n" for f in frames), text=True,
-                           capture_output=True, timeout=12)
+        p = subprocess.run([svc.LAUNCHER,"codex",*args], env=self.s.env if env is None else env,
+                           cwd=self.s.root, input="".join(json.dumps(f)+"\n" for f in frames),
+                           text=True, capture_output=True, timeout=12)
         self.assertEqual(p.returncode,0,p.stderr)
         replies = [json.loads(line) for line in p.stdout.splitlines()]
         hello, *operations = replies
         self.assertEqual(hello["id"],"hello")
+        if hello_out is not None:
+            hello_out.append(hello)
+        if stderr_out is not None:
+            stderr_out.append(p.stderr)
         path = Path(hello["result"]["codexHome"])
         self.assertTrue(path.is_absolute() and path.is_dir())
         self.assertNotIn(str(path), (self.a["home"],self.b["home"],str(self.s.root)))
@@ -127,6 +131,61 @@ class DeferredCodex(unittest.TestCase):
             self.assertIn("error",rpc("thread/start",{}))
             self.assertIn("result",rpc("turn/interrupt",{"threadId":first["thread"]["id"]}))
         self.assertEqual(len(self.s.api("GET","sessions")[1]["items"]),1)
+
+    def test_caller_terminal_and_isolation_env_replays_handshake_cleanly(self):
+        (Path(self.b["home"])/"fixture-identity.json").write_text('{"account":{"email":"fixture@example.test"}}')
+        caller_env = dict(
+            self.s.env,
+            TERM="xterm-256color",
+            TERM_PROGRAM="vscode",
+            TERM_PROGRAM_VERSION="1.99.0",
+            CODEX_INTERNAL_ORIGINATOR_OVERRIDE="custom_client",
+            NO_PROXY="*",
+            no_proxy="*",
+            HTTP_PROXY="http://caller-proxy.invalid:3128",
+            HTTPS_PROXY="http://caller-proxy.invalid:3128",
+            DBUS_SESSION_BUS_ADDRESS="unix:path=/tmp/unused-dbus",
+            XDG_CONFIG_HOME=str(self.s.root/"xdg-cfg"),
+            XDG_STATE_HOME=str(self.s.root/"xdg-state"),
+            XDG_CACHE_HOME=str(self.s.root/"xdg-cache"),
+            XDG_DATA_HOME=str(self.s.root/"xdg-data"),
+            CCP_LAUNCH_ID="stale-launch",
+            CCP_OBSERVE_TICKET="stale-ticket",
+        )
+        hellos = []
+        account, listed, started = self.connection(
+            ("account/read", {"refreshToken": False}),
+            ("thread/list", {}),
+            ("thread/start", {}),
+            env=caller_env,
+            hello_out=hellos,
+        )
+        self.assertEqual(hellos[0]["result"]["userAgent"], "custom_client/0.171.0 vscode/1.99.0")
+        self.assertEqual(account["result"]["account"]["email"], "fixture@example.test")
+        self.assertEqual(listed["result"]["data"], [])
+        self.assertEqual(started["result"]["home"], self.a["home"])
+        uid = started["result"]["thread"]["id"]
+        hellos.clear()
+        resumed, = self.connection(
+            ("thread/resume", {"threadId": uid}),
+            env=dict(caller_env, KITTY_WINDOW_ID="7"),
+            hello_out=hellos,
+        )
+        self.assertEqual(hellos[0]["result"]["userAgent"], "custom_client/0.171.0 kitty")
+        self.assertEqual(resumed["result"]["home"], self.a["home"])
+
+    def test_debug_logs_only_mismatch_keys_on_replay_failure(self):
+        for c in (self.a, self.b):
+            (Path(c["home"])/"wrong-capabilities").touch()
+        stderr = []
+        result, = self.connection(
+            ("thread/start", {}),
+            env=dict(self.s.env, CC_PROFILE_DEBUG="1"),
+            stderr_out=stderr,
+        )
+        self.assertIn("error", result)
+        lines = [l for l in stderr[0].splitlines() if "handshake replay mismatch on keys:" in l]
+        self.assertEqual(lines, ["ccp: codex handshake replay mismatch on keys: changedProtocol"])
 
     def test_ephemeral_fork_can_be_read_on_its_live_connection_but_is_never_bound(self):
         with self.live_connection() as rpc:

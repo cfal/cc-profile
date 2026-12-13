@@ -59,7 +59,19 @@ if sys.argv[1:2] == ["app-server"]:
         if "id" not in r: continue
         result = {}
         if r["method"] == "initialize":
-            result = {"userAgent":"fixture/0.171.0","codexHome":str(home),
+            origin = os.getenv("CODEX_INTERNAL_ORIGINATOR_OVERRIDE") or "fixture"
+            term = "kitty" if os.getenv("KITTY_WINDOW_ID") else (os.getenv("TERM_PROGRAM") or os.getenv("TERM") or "unknown")
+            ver = None if os.getenv("KITTY_WINDOW_ID") else os.getenv("TERM_PROGRAM_VERSION")
+            ua = f"{origin}/0.171.0 {term}/{ver}" if ver else f"{origin}/0.171.0 {term}"
+            if home.name.startswith("codex-init-"):
+                assert os.environ.get("HOME") == str(home)
+                for k in ("HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","http_proxy","https_proxy","all_proxy"):
+                    assert os.environ.get(k) == "http://127.0.0.1:1", (k, os.environ.get(k))
+                for k in ("NO_PROXY","no_proxy","DBUS_SESSION_BUS_ADDRESS","XDG_CONFIG_HOME",
+                          "XDG_STATE_HOME","XDG_CACHE_HOME","XDG_DATA_HOME","XDG_RUNTIME_DIR",
+                          "CCP_LAUNCH_ID","CCP_OBSERVE_TICKET"):
+                    assert k not in os.environ, k
+            result = {"userAgent":ua,"codexHome":str(home),
                       "platformFamily":"unix","platformOs":"linux"}
             if (home/"wrong-capabilities").exists(): result["changedProtocol"]=True
         if r["method"] == "account/read":

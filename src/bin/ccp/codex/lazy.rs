@@ -15,7 +15,10 @@ use ccpd::{
 };
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    collections::BTreeMap,
+    env,
+    ffi::{OsStr, OsString},
+    fs,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{ExitCode, Stdio},
@@ -45,6 +48,65 @@ async fn send(out: &Out, v: &Value) -> Result<()> {
     write(&mut *out.lock().await, &bytes(v)?).await
 }
 
+const NEUTRAL_UNSET: [&str; 10] = [
+    "CCP_LAUNCH_ID",
+    "CCP_OBSERVE_TICKET",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "NO_PROXY",
+    "no_proxy",
+];
+const NEUTRAL_PROXIES: [&str; 6] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+];
+const NEUTRAL_PROXY_URL: &str = "http://127.0.0.1:1";
+
+fn neutral_env(
+    inherited: impl IntoIterator<Item = (OsString, OsString)>,
+    scratch: &Path,
+) -> BTreeMap<OsString, OsString> {
+    let mut env: BTreeMap<_, _> = inherited.into_iter().collect();
+    for key in NEUTRAL_UNSET {
+        env.remove(OsStr::new(key));
+    }
+    for key in ["HOME", "CODEX_HOME"] {
+        env.insert(OsString::from(key), scratch.as_os_str().to_os_string());
+    }
+    for key in NEUTRAL_PROXIES {
+        env.insert(OsString::from(key), OsString::from(NEUTRAL_PROXY_URL));
+    }
+    env
+}
+
+fn mismatch_keys(expected: Option<&Value>, actual: Option<&Value>) -> Vec<String> {
+    match (
+        expected.and_then(Value::as_object),
+        actual.and_then(Value::as_object),
+    ) {
+        (Some(a), Some(b)) => {
+            let mut keys = a
+                .keys()
+                .chain(b.keys())
+                .filter(|k| a.get(*k) != b.get(*k))
+                .cloned()
+                .collect::<Vec<_>>();
+            keys.sort_unstable();
+            keys.dedup();
+            keys
+        }
+        _ => vec!["<result>".into()],
+    }
+}
+
 struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -65,20 +127,8 @@ async fn neutral(req: &Request, argv: &[String], init: &Value) -> Result<Value> 
     cmd.args(argv)
         .current_dir(&scratch.0)
         .env_clear()
-        .env("HOME", &scratch.0)
-        .env("CODEX_HOME", &scratch.0)
-        .env("PATH", env::var_os("PATH").unwrap_or_default())
+        .envs(neutral_env(env::vars_os(), &scratch.0))
         .stderr(Stdio::null());
-    for key in [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ] {
-        cmd.env(key, "http://127.0.0.1:1");
-    }
     let mut server = Server::spawn(cmd)?;
     let reply = server.handshake(init, &scratch.0).await;
     let _ = server.child.kill().await;
@@ -170,6 +220,13 @@ impl Connection {
             result["codexHome"] = self.hello["result"]["codexHome"].clone();
         }
         if reply.get("result") != self.hello.get("result") {
+            if env::var_os("CC_PROFILE_DEBUG").as_deref() == Some("1".as_ref()) {
+                let keys = mismatch_keys(self.hello.get("result"), reply.get("result"));
+                eprintln!(
+                    "ccp: codex handshake replay mismatch on keys: {}",
+                    keys.join(", ")
+                );
+            }
             return Err(failed(
                 "The selected Codex server could not replay the client handshake.",
             ));
@@ -515,4 +572,76 @@ async fn route(req: Request, out: &Out) -> Result<Option<(Connection, Incoming, 
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neutral_env_preserves_caller_vars_and_isolates_home_and_proxies() {
+        let inherited = [
+            ("PATH", "/usr/bin:/bin"),
+            ("TERM", "xterm-256color"),
+            ("TERM_PROGRAM", "vscode"),
+            ("TERM_PROGRAM_VERSION", "1.99.0"),
+            ("KITTY_WINDOW_ID", "42"),
+            ("CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "garcon"),
+            ("HOME", "/home/caller"),
+            ("CODEX_HOME", "/home/caller/.codex"),
+            ("HTTP_PROXY", "http://caller-proxy.invalid:3128"),
+            ("HTTPS_PROXY", "http://caller-proxy.invalid:3128"),
+            ("ALL_PROXY", "socks5://caller-proxy.invalid:1080"),
+            ("http_proxy", "http://caller-proxy.invalid:3128"),
+            ("https_proxy", "http://caller-proxy.invalid:3128"),
+            ("all_proxy", "socks5://caller-proxy.invalid:1080"),
+            ("NO_PROXY", "*"),
+            ("no_proxy", "*"),
+            ("CCP_LAUNCH_ID", "launch-1"),
+            ("CCP_OBSERVE_TICKET", "ticket-1"),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/dbus"),
+            ("XDG_CONFIG_HOME", "/tmp/xdg-config"),
+            ("XDG_STATE_HOME", "/tmp/xdg-state"),
+            ("XDG_CACHE_HOME", "/tmp/xdg-cache"),
+            ("XDG_DATA_HOME", "/tmp/xdg-data"),
+            ("XDG_RUNTIME_DIR", "/tmp/xdg-runtime"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+
+        let scratch = Path::new("/tmp/codex-init-test");
+        let patched = neutral_env(inherited, scratch);
+        let get = |k: &str| patched.get(OsStr::new(k)).and_then(|v| v.to_str());
+
+        for (k, expected) in [
+            ("PATH", "/usr/bin:/bin"),
+            ("TERM", "xterm-256color"),
+            ("TERM_PROGRAM", "vscode"),
+            ("TERM_PROGRAM_VERSION", "1.99.0"),
+            ("KITTY_WINDOW_ID", "42"),
+            ("CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "garcon"),
+            ("HOME", "/tmp/codex-init-test"),
+            ("CODEX_HOME", "/tmp/codex-init-test"),
+        ] {
+            assert_eq!(get(k), Some(expected), "{k}");
+        }
+        for key in NEUTRAL_PROXIES {
+            assert_eq!(get(key), Some(NEUTRAL_PROXY_URL), "{key}");
+        }
+        for key in NEUTRAL_UNSET {
+            assert!(!patched.contains_key(OsStr::new(key)), "{key}");
+        }
+    }
+
+    #[test]
+    fn mismatch_keys_reports_sorted_differing_keys() {
+        let a = json!({"userAgent": "garcon/0.177.4", "platformOs": "linux", "removed": 1});
+        let b = json!({"userAgent": "other/0.177.4", "platformOs": "linux", "changedProtocol": true});
+        assert_eq!(
+            mismatch_keys(Some(&a), Some(&b)),
+            vec!["changedProtocol", "removed", "userAgent"]
+        );
+        assert_eq!(mismatch_keys(None, Some(&b)), vec!["<result>"]);
+        assert_eq!(mismatch_keys(Some(&json!(true)), Some(&b)), vec!["<result>"]);
+    }
 }

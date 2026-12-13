@@ -112,11 +112,13 @@ class Native(unittest.TestCase):
         self.s.account("codex", "other")
         init = {"clientInfo":{"name":"garcon","title":"Garcon","version":"0.1.0"},
                 "capabilities":{"experimentalApi":True,"requestAttestation":False}}
+        env = dict(self.s.env, TERM="xterm-256color", TERM_PROGRAM="vscode",
+                   TERM_PROGRAM_VERSION="1.99.0", NO_PROXY="*", no_proxy="*")
 
         async def exchange(extra, method, params):
             proc = await asyncio.create_subprocess_exec(
                 test_service.LAUNCHER, "codex", "app-server", "--listen", "stdio://", *extra,
-                cwd=self.s.root, env=self.s.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                cwd=self.s.root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL)
             frames = []
             def send(frame):
@@ -165,6 +167,7 @@ class Native(unittest.TestCase):
         self.assertTrue(public_home.is_dir())
         self.assertEqual(public | {"codexHome":a["home"]}, private)
         self.assertRegex(public["userAgent"], r"^garcon/\d+\.\d+\.\d+\b")
+        self.assertIn("vscode/1.99.0", public["userAgent"])
 
         old = Path(a["home"])
         moved = old.with_name("relocated-codex")
