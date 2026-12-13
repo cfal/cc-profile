@@ -328,19 +328,34 @@ class Panel(unittest.TestCase):
             self.assertEqual(service.api("POST", "accounts", {"tool":tool, "label":"Work", "create":True})[0], 201)
         with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
             page = browser.new_page()
+            count = 0
             def accounts(route):
                 data = route.fetch().json()
                 for account in data["items"]:
-                    snapshot = {"windows":[], "earned_resets":0}
+                    snapshot = {"windows":[], "earned_resets":count}
                     if account["tool"] == "agy":
                         snapshot = {"windows":[{"kind":"model", "pool":"Claude and GPT models",
                             "label":"Claude and GPT models, Weekly", "used_pct":15}]}
                     account["quota"] = {"status":"fresh", "success_ms":1, "snapshot":snapshot}
                 route.fulfill(json=data)
             page.route("**/accounts?tool=*", accounts)
+            page.route("**/accounts/*/quota/refresh", lambda route: route.fulfill(json={}))
             self.open_grant_page(page, service, "dashboard")
-            expect(page.get_by_role("button", name="Use reset (0)", exact=True)).to_be_enabled()
+            none = page.get_by_role("button", name="No resets", exact=True)
+            expect(none).to_be_visible()
+            expect(none).to_be_disabled()
+            codex = page.locator(".quota-card").filter(has=page.get_by_role("link", name="Codex / Work"))
+            refresh = codex.get_by_role("button", name="Refresh quota")
+            count = 1
+            refresh.click()
+            expect(codex.get_by_role("button", name="Use reset (1)", exact=True)).to_be_enabled()
+            count = 0
+            refresh.click()
+            expect(none).to_be_disabled()
             expect(page.locator(".quota-grid")).to_contain_text("All reported limits are hidden in Settings")
+            page.get_by_role("link", name="Codex / Work").click()
+            expect(page.locator(".detail").get_by_role("button", name="No resets", exact=True)).to_be_disabled()
+            page.get_by_role("link", name="Dashboard").click()
             page.get_by_role("link", name="Antigravity / Work").click()
             expect(page.locator(".account-row")).to_contain_text("Limits hidden in Settings")
             expect(page.locator(".quota-card")).to_contain_text("All reported limits are hidden in Settings")
@@ -779,7 +794,7 @@ class Panel(unittest.TestCase):
             disabled = overview.locator("section").filter(has=page.get_by_role("link",name="Codex / Work"))
             expect(disabled).to_contain_text("Disabled")
             expect(disabled).to_contain_text("Not checked")
-            expect(disabled.get_by_role("button", name="Use reset", exact=True)).to_be_visible()
+            expect(disabled.get_by_role("button", name="Use reset", exact=True)).to_be_enabled()
             (Path(codex["home"]) / "fixture-windows.json").write_text(json.dumps({
                 "planType": "pro", "primary":{"windowDurationMins":300,"usedPercent":0,"resetsAt":2000000000},
                 "credits":{"balance":"0"}, "spendControlReached":False}))

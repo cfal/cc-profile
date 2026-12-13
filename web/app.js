@@ -1066,7 +1066,9 @@ function quotaCard(c, {showProfile = false, refreshed = render} = {}) {
     body.replaceChildren(quotaDetails(reading, visibleWindows(c), showProfile));
     if (resets) {
       const count = reading.snapshot?.earned_resets;
-      resetLabel.textContent = count == null ? "Use reset" : "Use reset (" + count + ")";
+      resets.disabled = count === 0;
+      resetLabel.textContent = resets.disabled ? "No resets"
+        : count == null ? "Use reset" : "Use reset (" + count + ")";
       const balance = reading.snapshot?.credits;
       credits.hidden = !balance;
       if (balance) {
