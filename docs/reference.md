@@ -169,7 +169,7 @@ The **Dashboard** shows account quotas first, then **Startup logs** with routing
 
 ### Custom endpoints
 
-The launcher recognizes two ways to select an external endpoint before contacting `ccpd`.
+The launcher recognizes two ways to select an external endpoint before contacting `ccpd`. Use a complete HTTP or HTTPS URL with a host. Keep credentials out of the URL.
 
 - **Claude** accepts a valid HTTP or HTTPS `ANTHROPIC_BASE_URL`, optionally with `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY`. Unset the URL to return to managed subscription routing.
 - **Codex** accepts a matching pair of `--config` arguments on stdio `app-server` and `exec --ephemeral`. The `model_provider` string must name a custom provider other than `openai` and select the single entry in the inline `model_providers` table. That entry needs an HTTP or HTTPS `base_url` and `requires_openai_auth = false`. Garcon's optional `model_catalog_json` is supported. A catalog, API key, or `OPENAI_BASE_URL` alone cannot select this path. Native Codex 0.177.4 reads the built-in provider URL from the lowercase `openai_base_url` configuration key. CCP leaves that setting to native Codex. See [the design and offline authentication checks](CUSTOM_PROVIDER_ROUTING.md) for why Garcon uses a named provider.
