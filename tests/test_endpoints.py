@@ -20,12 +20,19 @@ assert "CCP_LAUNCH_ID" not in os.environ and "CCP_OBSERVE_TICKET" not in os.envi
 assert os.environ["HTTP_PROXY"] == "http://caller.invalid:8080"
 assert os.environ["NO_PROXY"] == os.environ["no_proxy"] == "localhost,127.0.0.1"
 if os.getenv("ANTHROPIC_AUTH_TOKEN"):
+    assert os.environ["ANTHROPIC_BASE_URL"] == "https://fixture.invalid"
     assert os.environ["ANTHROPIC_AUTH_TOKEN"] == "fixture-only"
     assert os.environ["ANTHROPIC_API_KEY"] == ""
     assert os.environ["CLAUDE_CODE_SUBAGENT_MODEL"] == "model-x"
 if any(arg.startswith("model_providers=") for arg in sys.argv):
     assert os.environ["GARCON_CODEX_PROVIDER_API_KEY_X"] == "fixture-only"
     assert os.environ["GARCON_CODEX_PROVIDER_HEADER_0_X"] == "fixture-header"
+    assert os.environ["OPENAI_BASE_URL"] == "https://fixture.invalid/v1"
+    assert os.environ["CODEX_API_KEY"] == "fixture-only"
+    assert os.environ["OPENAI_API_KEY"] == "fixture-only"
+    if os.getenv("FIXTURE_FAIL"):
+        assert home == pathlib.Path(os.environ["HOME"]) / "caller"
+        sys.exit(37)
 for arg in sys.argv[1:]:
     if arg.startswith("--session-id="):
         (home / arg.split("=")[1]).touch(exist_ok=False)
@@ -65,6 +72,11 @@ class Endpoints(unittest.TestCase):
         self.claude = dict(ANTHROPIC_BASE_URL="https://fixture.invalid", ANTHROPIC_AUTH_TOKEN="fixture-only",
                            ANTHROPIC_API_KEY="", CLAUDE_CODE_SUBAGENT_MODEL="model-x",
                            CLAUDE_CODE_SUBAGENT_MODEL_FORCE="1")
+        self.provider_env = dict(GARCON_CODEX_PROVIDER_API_KEY_X="fixture-only",
+                                 GARCON_CODEX_PROVIDER_HEADER_0_X="fixture-header")
+        self.codex = dict(self.provider_env,
+                          OPENAI_BASE_URL="https://fixture.invalid/v1",
+                          CODEX_API_KEY="fixture-only", OPENAI_API_KEY="fixture-only")
 
     def invoke(self, tool, args, env, home=None, code=0):
         p = subprocess.run([tool, *args], cwd=self.s.root, env=self.env | env,
@@ -93,12 +105,48 @@ class Endpoints(unittest.TestCase):
         sessions = s.api("GET", "sessions?tool=claude")[1]["items"]
         self.assertNotIn(external, [r["native_id"] for r in sessions])
 
+    def test_codex_custom_launches_leave_managed_threads_and_rotation_alone(self):
+        s = self.s
+        self.assertEqual(s.api("PUT", "settings", {"routing_mode": "round_robin"})[0], 200)
+        first, second = [s.account("codex", name) for name in ("first", "second")]
+        query = ["exec", "--ephemeral", *PROVIDER, "-"]
+        self.invoke("codex", query, self.codex)
+        self.invoke("codex", query, dict(self.codex, FIXTURE_FAIL="1"), code=37)
+        self.assertEqual(s.api("GET", "startups")[1]["items"], [])
+        self.assertEqual(s.api("GET", "sessions")[1]["items"], [])
+
+        # Use the shared stdio fixture to return actual thread IDs for ownership checks.
+        (s.root / "bin/codex").write_text("#!" + sys.executable + "\n" + svc.FAKE)
+
+        def start(provider, env, home):
+            wire = ('{"id":1,"method":"initialize","params":{}}\n{"method":"initialized"}\n'
+                    '{"id":2,"method":"thread/start","params":{}}\n')
+            p = subprocess.run(["codex", "app-server", "--listen", "stdio://", *provider],
+                               cwd=s.root, env=self.env | env, input=wire,
+                               capture_output=True, text=True, timeout=8)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            hello, reply = [json.loads(line)["result"] for line in p.stdout.splitlines()]
+            self.assertEqual(reply["home"], str(home))
+            if provider:
+                self.assertEqual(hello["codexHome"], str(home))
+                self.assertEqual(reply["proxy"], self.env["HTTPS_PROXY"])
+            return reply["thread"]["id"]
+
+        managed = start([], {}, first["home"])
+        external = start(PROVIDER, self.provider_env, self.caller)
+        other = start([], {}, second["home"])
+        rows = s.api("GET", "startups")[1]["items"]
+        self.assertEqual([r["config_id"] for r in reversed(rows)], [first["id"], second["id"]])
+        sessions = s.api("GET", "sessions")[1]["items"]
+        self.assertCountEqual([(r["native_id"], r["config_id"]) for r in sessions],
+                              [(managed, first["id"]), (other, second["id"])])
+        self.assertNotIn(external, [r["native_id"] for r in sessions])
+
     def test_endpoints_run_without_router_and_keep_native_arguments(self):
         offline = dict(CC_PROFILE_RUNTIME_PATH=str(self.s.root / "absent"))
         self.invoke("claude", ["-p", "hello"], offline | {"ANTHROPIC_BASE_URL":"http://localhost:8080"})
         self.invoke("claude", ["--print", "--no-session-persistence", "-p", "hello"], offline | self.claude)
-        codex = dict(offline, GARCON_CODEX_PROVIDER_API_KEY_X="fixture-only",
-                     GARCON_CODEX_PROVIDER_HEADER_0_X="fixture-header")
+        codex = offline | self.codex
         server = ["app-server", "--listen", "stdio://"]
         flags = ["--config", "features.goals=false", "--config", "features.wake_on_agent_messages=false",
                  "--config", "features.default_mode_request_user_input=true"]
