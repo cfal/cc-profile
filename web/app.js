@@ -70,10 +70,36 @@ let sessionToken = sessionStorage.getItem("ccp_session") || "",
   needsSetup = false,
   version = 0,
   cursors = [null],
-  timer,
   toastTimer,
   lastView = "",
   expanded = null;
+
+// Keep one pending callback per task. Resume it once, without replaying missed ticks.
+const foregroundTasks = new Map();
+function cancelTask(name) {
+  clearTimeout(foregroundTasks.get(name)?.timer);
+  foregroundTasks.delete(name);
+}
+function scheduleVisible(name, action, delay = 0) {
+  cancelTask(name);
+  if (!delay && !document.hidden) return action();
+  const task = {run() {
+    if (document.hidden || foregroundTasks.get(name) !== task) return;
+    foregroundTasks.delete(name);
+    action();
+  }};
+  foregroundTasks.set(name, task);
+  if (!document.hidden) task.timer = setTimeout(task.run, delay);
+}
+document.addEventListener("visibilitychange", () => {
+  for (const task of [...foregroundTasks.values()]) {
+    clearTimeout(task.timer);
+    if (!document.hidden) task.run();
+  }
+});
+function cancelViewTasks() {
+  for (const name of foregroundTasks.keys()) cancelTask(name);
+}
 
 function el(tag, props = {}, ...children) {
   const n = document.createElement(tag);
@@ -274,7 +300,7 @@ function passwordForm() {
   selectedIdentity = null;
   accountQuota = null;
   accountRefresh = null;
-  clearTimeout(timer);
+  cancelViewTasks();
   version++;
   $("nav").hidden = true;
   $(".logout").hidden = true;
@@ -769,8 +795,6 @@ function providerLabel(c) {
   return names[c.tool] + (plan ? " (" + plan + ")" : "");
 }
 function quotaText(q) {
-  if (q.loading) return "Checking quota";
-  if (q.stale) return "Stale";
   return quotaStates[q.status] || "Unavailable";
 }
 function quotaMeter(w, stale) {
@@ -779,32 +803,57 @@ function quotaMeter(w, stale) {
   return el("progress", {value, max: 100, class: stale || expired ? "stale-meter" : "",
     "aria-label": w.label + " remaining", title: w.label + ": " + percent(value) + " left"});
 }
-function resetTime(ms) {
+function elapsedTime(ms) {
+  const mins = Math.floor(ms / 60000);
+  if (mins < 1) return "just now";
+  const [count, unit] = mins < 60 ? [mins, "min"]
+    : mins < 1440 ? [Math.floor(mins / 60), "hour"] : [Math.floor(mins / 1440), "day"];
+  return count + " " + unit + (count === 1 ? "" : "s") + " ago";
+}
+function quotaTime(ms, cls, ...children) {
   const d = new Date(ms);
-  if (ms == null || Number.isNaN(d.getTime())) return text("Reset unknown", "caption");
-  const attrs = {class: "reset-time", datetime: d.toISOString(), title: d.toLocaleString()};
-  const mins = Math.ceil((ms - Date.now()) / 60000);
-  if (mins <= 0) return el("time", attrs, "Reset due " + fmt(ms));
-  let delta;
-  if (mins >= 1440) delta = "in " + Math.ceil(mins / 1440) + "d";
-  else if (mins >= 60) delta = "in " + Math.ceil(mins / 60) + "h";
-  else delta = "in " + mins + " min";
-  return el("time", attrs,
-    el("span", {}, "Resets " + fmt(ms)), " ", el("span", {class: "countdown"}, "· " + delta));
+  return el("time", {class: cls, datetime: d.toISOString(), title: d.toLocaleString()}, ...children);
+}
+function resetTime(ms) {
+  if (ms == null || Number.isNaN(new Date(ms).getTime())) return text("Reset unknown", "caption");
+  return quotaTime(ms, "reset-time",
+    el("span", {}, "Resets " + fmt(ms)), " ", el("span", {class: "countdown"}));
+}
+// Initialize new readings locally. One shared clock updates all cards in place.
+function updateQuotaTimes(root = main) {
+  const times = root.querySelectorAll("time.last-updated, time.reset-time");
+  const now = Date.now();
+  for (const time of times) {
+    const ms = Date.parse(time.dateTime);
+    if (time.classList.contains("last-updated")) {
+      const label = "Last updated " + elapsedTime(now - ms);
+      if (time.textContent !== label) time.textContent = label;
+      continue;
+    }
+    const countdown = $(".countdown", time);
+    if (!countdown) continue;
+    const mins = Math.ceil((ms - now) / 60000);
+    if (mins <= 0) {
+      time.textContent = "Reset due " + fmt(ms);
+      time.closest(".quota")?.querySelector("progress")?.classList.add("stale-meter");
+      continue;
+    }
+    const delta = mins >= 1440 ? Math.ceil(mins / 1440) + "d"
+      : mins >= 60 ? Math.ceil(mins / 60) + "h" : mins + " min";
+    const label = "· in " + delta;
+    if (countdown.textContent !== label) countdown.textContent = label;
+  }
+  if (times.length && !foregroundTasks.has("clock")) scheduleVisible("clock", updateQuotaTimes, 60000);
 }
 function quotaDetails(q, windows, dashboard) {
   const s = q.snapshot, details = document.createDocumentFragment();
-  const status = (!q.success_ms || q.loading || q.stale || q.status !== "fresh") && [
-    quotaText(q), q.stale && q.loading && "Stale",
-    q.stale && q.status !== "fresh" && (quotaStates[q.status] || "Unavailable"),
-  ].filter(Boolean).join(" · ");
-  if (status) {
-    const color = q.loading ? "blue" : q.stale || q.status !== "not_checked" ? "amber" : "";
-    const retry = !q.loading && q.status !== "fresh" && q.retry_ms > Date.now();
-    details.append(el("div", {class: "quota-meta caption"}, pill(status, color),
+  if (!q.success_ms || q.status !== "fresh") {
+    const color = q.status === "not_checked" ? "" : "amber";
+    const retry = q.status !== "fresh" && q.retry_ms > Date.now();
+    details.append(el("div", {class: "quota-meta caption"}, pill(quotaText(q), color),
       retry && "Retry after " + new Date(q.retry_ms).toLocaleTimeString()));
   }
-  if (q.success_ms) details.append(el("div", {class: "last-checked caption"}, "Last checked " + fmt(q.success_ms)));
+  if (q.success_ms) details.append(quotaTime(q.success_ms, "last-updated caption"));
   for (const w of windows) {
     const remaining = 100 - w.used_pct;
     details.append(
@@ -1058,13 +1107,13 @@ function quotaCard(c, {showProfile = false, refreshed = render} = {}) {
       }
       badge.hidden = profile.enabled;
     }
-    const q = profile.quota;
-    refresh.update(!!q.loading);
-    const reading = q.loading && q.snapshot ? {...q, loading: false} : q;
-    // Keep the previous reading (including a text selection) intact during background polls.
+    // Only the refresh button changes while a check is in progress.
+    const {loading, ...reading} = profile.quota;
+    refresh.update(!!loading);
     const signature = JSON.stringify(reading);
-    if (q.loading && signature === displayedQuota) return;
+    if (signature === displayedQuota) return;
     body.replaceChildren(quotaDetails(reading, visibleWindows(c), showProfile));
+    updateQuotaTimes(body);
     if (resets) {
       const count = reading.snapshot?.earned_resets;
       resets.disabled = count === 0;
@@ -1098,10 +1147,11 @@ function openDashboard(profiles) {
   main.replaceChildren(overview, log);
 
   // Quota polling replaces only the meters, never a log filter being edited.
-  let seq = 0, poll;
+  let seq = 0;
   async function read() {
     if (!overview.isConnected) return;
-    clearTimeout(poll);
+    if (document.hidden) return scheduleVisible("quota", guard(read));
+    cancelTask("quota");
     const current = ++seq;
     const rows = await loadProfiles();
     if (current === seq && overview.isConnected) draw(rows);
@@ -1126,11 +1176,11 @@ function openDashboard(profiles) {
         grid.insertBefore(added.section, grid.children[i] || null);
       }
     });
-    if (rows.some((c) => c.quota.loading)) poll = setTimeout(guard(read), 1000);
+    if (rows.some((c) => c.quota.loading)) scheduleVisible("quota", guard(read), 1000);
   }
   readDashboardQuotas = read;
   draw(profiles);
-  if (profiles.some((c) => c.enabled)) guard(() => all.run(true))();
+  if (profiles.some((c) => c.enabled)) scheduleVisible("quota", guard(() => all.run(true)));
   return log;
 }
 // A poll or full Accounts refresh may overlap a cancel/retry. Only use a
@@ -1217,9 +1267,9 @@ function signInPanel(c, initial) {
   const endpoint = "accounts/" + c.id + "/device-login";
   const body = el("div");
   section.append(body, el("p", {}, "Or sign in from your terminal:"), terminal);
-  let last, poll;
+  let last;
   const update = (v) => {
-    clearTimeout(poll);
+    cancelTask("login");
     const busy = ["starting", "waiting", "cancelling"].includes(v.state);
     const refresh = async () => {
       if (!section.isConnected) return;
@@ -1233,14 +1283,14 @@ function signInPanel(c, initial) {
         }
       }
     };
-    if (busy) poll = setTimeout(refresh, 1200);
+    if (busy) scheduleVisible("login", refresh, 1200);
     const key = JSON.stringify(v);
     if (key === last) return;
     last = key;
     const action = (label, path, payload, glyph) => btn(label, async (e) => {
       const button = e.currentTarget;
       button.disabled = true;
-      clearTimeout(poll);
+      cancelTask("login");
       try {
         const next = await changeLogin(path, payload);
         if (section.isConnected) update(next);
@@ -1308,6 +1358,7 @@ async function accounts(params, ver, enter) {
   if (!c) selectedIdentity = null;
   const login = c?.tool === "codex" ? await readLogin("accounts/" + c.id + "/device-login") : null;
   if (ver !== version) return;
+  cancelTask("login");
   const list = el("div", { class: "account-list", "aria-label": "Registered configs" });
   for (const a of items) {
     const q = a.quota;
@@ -1316,7 +1367,7 @@ async function accounts(params, ver, enter) {
       .filter((w) => w.kind === (a.tool === "agy" ? "model" : "account") && Number.isFinite(w.used_pct)).slice(0, 2);
     let summary = quotaText(q);
     if (windows.length) {
-      summary = (q.stale ? "Stale · " : "") + windows
+      summary = windows
         .map((w) => w.label + " " + percent(100 - w.used_pct) + " left").join(" · ");
     } else if (q.snapshot) {
       summary = !visible.length && q.snapshot.windows.length ? "Limits hidden in Settings" : "No quota windows";
@@ -1434,20 +1485,23 @@ async function accounts(params, ver, enter) {
         ),
   );
   if (enter) {
-    await api("quota/refresh", "POST", { stale_only: true });
-    if (ver === version) timer = setTimeout(() => render().catch((e) => notice(e.message)), 400);
+    scheduleVisible("quota", guard(async () => {
+      await api("quota/refresh", "POST", { stale_only: true });
+      if (ver === version) scheduleVisible("quota", guard(render), 400);
+    }));
   } else if (items.some((a) => a.quota.loading))
-    timer = setTimeout(() => render().catch((e) => notice(e.message)), 1000);
+    scheduleVisible("quota", guard(render), 1000);
 }
 async function render() {
   if (!authDisabled && !sessionToken) {
     passwordForm();
     return;
   }
-  clearTimeout(timer);
   const ver = ++version,
     { view, params } = locationState(),
     enter = lastView !== view;
+  if (enter) cancelViewTasks();
+  else if (view === "accounts") cancelTask("quota");
   if (view !== "accounts") {
     selectedIdentity = null;
     accountQuota = null;

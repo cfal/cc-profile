@@ -227,7 +227,7 @@ class Panel(unittest.TestCase):
             self.assertEqual(service.api("GET","accounts?tool=claude")[1]["items"][0]["current"],False)
             (config/".credentials.json").write_text("fixture login")
             page.get_by_role("button",name="Refresh quota",exact=True).click()
-            expect(page.locator(".detail")).to_contain_text("Last checked")
+            expect(page.locator(".detail")).to_contain_text("Last updated")
             expect(page.get_by_role("progressbar").first).to_have_attribute("value","75")
             page.get_by_role("button",name="Add profile").first.click()
             page.get_by_label("Label",exact=True).fill("Personal")
@@ -292,8 +292,9 @@ class Panel(unittest.TestCase):
             page.route("**/accounts?tool=codex", lambda route: route.fulfill(json=accounts), times=1)
             page.get_by_role("button",name="Refresh enabled quotas").click()
             quota = page.locator("section").filter(has=page.get_by_role("heading",name="Quota & resets"))
-            for value in ("Stale", "Rate limited", "Last checked", "100% left"):
+            for value in ("Rate limited", "Last updated", "100% left"):
                 expect(quota).to_contain_text(value)
+            expect(quota).not_to_contain_text("Stale")
             expect(enabled).not_to_be_checked()
             self.check_layout(page,"accounts")
             page.set_viewport_size({"width":390,"height":844})
@@ -417,10 +418,10 @@ class Panel(unittest.TestCase):
             card = page.locator(".quota-card")
             refresh = card.get_by_role("button", name="Refresh quota")
             expect(page.get_by_role("button", name="Refresh all enabled quotas")).to_be_enabled()
-            expect(card).to_contain_text("Checking quota")
+            expect(refresh).to_have_attribute("aria-busy", "true")
             expect(refresh).to_be_disabled()
             (home/"hold-report").unlink()
-            expect(card).to_contain_text("Last checked")
+            expect(card).to_contain_text("Last updated")
             expect(card).not_to_contain_text("Claude and GPT models")
             expect(card.get_by_role("progressbar")).to_have_count(2)
             page.get_by_role("link", name="Settings").click()
@@ -437,7 +438,7 @@ class Panel(unittest.TestCase):
             empty = card.locator(".quota-value").filter(has=page.locator("progress[value='0']"))
             expect(empty).to_have_text("0% left")
             exhausted_color = empty.evaluate("n => getComputedStyle(n).color")
-            expect(card.locator("time")).to_have_attribute("datetime","2030-01-01T00:00:00.000Z")
+            expect(card.locator("time.reset-time")).to_have_attribute("datetime","2030-01-01T00:00:00.000Z")
             expect(card.get_by_text("Reset unknown", exact=True)).to_have_count(2)
             expect(page.get_by_role("dialog")).to_be_hidden()
             page.set_viewport_size({"width":320, "height":720})
@@ -446,12 +447,13 @@ class Panel(unittest.TestCase):
                 db.execute("UPDATE quota_cache SET success_ms=success_ms-120000,retry_ms=0")
             (home/"report.json").write_text("fixture-private, not a usage result")
             page.get_by_role("link",name="Antigravity / ACP work").click()
-            expect(card).to_contain_text("Stale · Unavailable")
+            expect(card).to_contain_text("Unavailable")
+            expect(card).not_to_contain_text("Stale")
             expect(card).to_contain_text("Retry after")
             expect(card.get_by_role("progressbar")).to_have_count(3)
             expect(card.locator(".stale-meter")).to_have_count(3)
             self.assertNotEqual(empty.evaluate("n => getComputedStyle(n).color"), exhausted_color)
-            expect(page.locator(".account-row")).to_contain_text("Stale")
+            expect(page.locator(".account-row")).not_to_contain_text("Stale")
             expect(page.locator(".account-row").get_by_role("progressbar")).to_have_count(2)
             expect(page.locator("body")).not_to_contain_text("fixture-private")
             (home/"report.json").unlink()
@@ -460,10 +462,10 @@ class Panel(unittest.TestCase):
             (home/"hold-report").touch()
             refresh.press("Enter")
             expect(refresh).to_have_attribute("aria-busy", "true")
-            expect(card).to_contain_text("Stale · Unavailable")
+            expect(card).to_contain_text("Unavailable")
             expect(card.get_by_role("progressbar", name="Gemini Models, Weekly remaining")).to_have_attribute("value", "76")
             (home/"hold-report").unlink()
-            expect(card).not_to_contain_text("Stale")
+            expect(card).not_to_contain_text("Unavailable")
             expect(refresh).to_have_attribute("aria-busy", "false")
             expect(card).not_to_contain_text("Checking quota")
             expect(card.get_by_role("progressbar")).to_have_count(3)
@@ -783,7 +785,8 @@ class Panel(unittest.TestCase):
             logs = page.get_by_role("region", name="Startup logs")
             expect(page.get_by_role("link", name="Dashboard")).to_have_attribute("aria-current","page")
             expect(logs.get_by_role("combobox",name="Tool",exact=True)).to_have_value("codex")
-            expect(overview).to_contain_text("Checking quota")
+            expect(overview.locator('.quota-card button[aria-busy="true"]')).to_have_count(1)
+            expect(overview).not_to_contain_text("Checking quota")
             search = logs.get_by_role("searchbox")
             search.fill("unfinished")
             hold.unlink()
@@ -808,7 +811,7 @@ class Panel(unittest.TestCase):
             expect(disabled.locator(".provider-name")).to_have_text("Codex (pro)")
             expect(disabled.get_by_role("link", name="Codex / Work")).to_have_accessible_description("Plan: pro")
             expect(overview.locator(".provider-name").first).to_have_text("Claude (max)")
-            expect(overview.locator(".last-checked")).to_have_count(2)
+            expect(overview.locator(".last-updated")).to_have_count(2)
             expect(overview).not_to_contain_text("CLI checked")
             self.assertLess(overview.bounding_box()["y"] + overview.bounding_box()["height"], logs.bounding_box()["y"])
             countdown = disabled.get_by_text("· in 3d", exact=True)
@@ -840,6 +843,87 @@ class Panel(unittest.TestCase):
             self.assertLess(bar.bounding_box()["y"], row.locator(".caption").bounding_box()["y"])
             page.emulate_media(color_scheme="dark")
             self.check_layout(page, "quota-bars-dark-mobile")
+
+    def test_quota_clock_and_polling_pause_while_hidden(self):
+        service = self.start_service()
+        service.api("POST", "accounts", {"tool":"claude", "label":"Work", "create":True})
+        accounts = service.api("GET", "accounts?tool=claude")[1]
+        with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
+            page = browser.new_page(viewport={"width":320, "height":720})
+            page.clock.install(time="2030-01-01T00:00:00Z")
+            page.clock.pause_at("2030-01-01T00:01:00Z")
+            now = page.evaluate("Date.now()")
+            minute = 60000
+            quota = {"status":"fresh", "success_ms":now, "loading":False, "stale":False,
+                     "snapshot":{"windows":[{"label":"5h", "used_pct":20, "reset_at_ms":now + 12 * minute}]}}
+            accounts["items"][0]["quota"] = quota
+            page.route("**/accounts?tool=claude", lambda route: route.fulfill(json=accounts))
+            page.route("**/accounts/*/quota/refresh", lambda route: route.fulfill(json={}))
+            page.add_init_script("""
+                window.setHidden = hidden => {
+                    Object.defineProperty(document, 'hidden', {configurable: true, value: hidden});
+                    document.dispatchEvent(new Event('visibilitychange'));
+                };
+                const request = window.fetch;
+                window.requests = [];
+                window.fetch = (...args) => {
+                    window.requests.push(args[0]);
+                    return request(...args);
+                };
+            """)
+            self.open_grant_page(page, service, "dashboard")
+            card = page.locator(".quota-card")
+            updated = card.locator("time.last-updated")
+            refresh = card.get_by_role("button", name="Refresh quota")
+            expect(updated).to_have_text("Last updated just now")
+            expect(updated).to_have_attribute("datetime", "2030-01-01T00:01:00.000Z")
+            expect(updated).to_have_attribute("title", re.compile(".+"))
+            expect(card.locator(".countdown")).to_have_text("· in 12 min")
+            page.evaluate("requests.length = 0")
+            page.clock.fast_forward(minute)
+            expect(updated).to_have_text("Last updated 1 min ago")
+            page.evaluate("setHidden(true)")
+            page.clock.fast_forward(9 * minute)
+            expect(updated).to_have_text("Last updated 1 min ago")
+            page.evaluate("setHidden(false)")
+            expect(updated).to_have_text("Last updated 10 mins ago")
+            expect(card.locator(".countdown")).to_have_text("· in 2 min")
+            self.assertEqual(page.evaluate("requests"), [])
+
+            height = card.bounding_box()["height"]
+            quota.update(loading=True, stale=True)
+            refresh.click()
+            expect(card.locator(".stale-meter")).to_have_count(1)
+            expect(refresh).to_have_attribute("aria-busy", "true")
+            expect(card).not_to_contain_text("Stale")
+            expect(card).not_to_contain_text("Checking quota")
+            self.assertEqual(card.bounding_box()["height"], height)
+            page.evaluate("setHidden(true); requests.length = 0")
+            quota.update(loading=False)
+            page.clock.fast_forward(50 * minute)
+            self.assertEqual(page.evaluate("requests"), [])
+            expect(updated).to_have_text("Last updated 10 mins ago")
+            page.evaluate("setHidden(false)")
+            expect(refresh).to_have_attribute("aria-busy", "false")
+            expect(updated).to_have_text("Last updated 1 hour ago")
+            expect(card.locator(".reset-time")).to_contain_text("Reset due")
+            self.assertEqual(page.evaluate("requests.filter(url => url.endsWith('?tool=claude')).length"), 1)
+            self.assertFalse(page.evaluate("requests.some(url => url.endsWith('/quota/refresh'))"))
+            page.evaluate("requests.length = 0")
+            page.clock.fast_forward(47 * 60 * minute)
+            expect(updated).to_have_text("Last updated 2 days ago")
+            self.assertEqual(page.evaluate("requests"), [])
+
+            # Opening a view in the background defers even its initial quota check.
+            page.route("**/api/v1/quota/refresh", lambda route: route.fulfill(json={}))
+            page.evaluate("setHidden(true); location.hash = 'accounts?tool=claude'")
+            expect(page.locator(".detail .last-updated")).to_have_text("Last updated 2 days ago")
+            page.clock.fast_forward(minute)
+            self.assertFalse(page.evaluate("requests.some(url => url.endsWith('/quota/refresh'))"))
+            with page.expect_request("**/api/v1/quota/refresh") as check:
+                page.evaluate("setHidden(false)")
+            self.assertEqual(check.value.post_data_json, {"stale_only":True})
+            expect(updated).to_have_text("Last updated 2 days ago")
 
     def test_quota_poll_keeps_card_controls_interactive(self):
         service = self.start_service()
@@ -883,7 +967,8 @@ class Panel(unittest.TestCase):
             expect(refresh).to_have_attribute("aria-busy", "false")
             page.unroute(endpoint)
             refresh.press("Enter")
-            expect(card).to_contain_text("Checking quota")
+            expect(refresh).to_have_attribute("aria-busy", "true")
+            expect(card).not_to_contain_text("Checking quota")
             expect(refresh).to_be_disabled()
             expect(refresh).to_be_focused()
             page.keyboard.press("Enter")
