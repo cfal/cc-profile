@@ -520,8 +520,9 @@ async function logs(view, params, ver, enter) {
     result = params.get("state") || "";
   const q = new URLSearchParams(params);
   if (cursors.at(-1)) q.set("before", cursors.at(-1));
+  const endpoint = (sessions ? "sessions" : "startups") + "?" + q;
   const [page, profiles, prefs] = await Promise.all([
-    api((sessions ? "sessions" : "startups") + "?" + q),
+    api(endpoint),
     loadProfiles(),
     !sessions && enter && api("settings"),
   ]);
@@ -560,6 +561,31 @@ async function logs(view, params, ver, enter) {
     el("label", {}, icon("search"), search),
     sessions && refreshControl("Refresh", render).button,
   );
+  const root = sessions ? main : ((!enter && $("#startup-logs")) || openDashboard(profiles));
+  const results = el("div");
+  root.replaceChildren(filters, results);
+  const showPage = logTable(results, view, params);
+  showPage(page);
+  if (sessions) return;
+
+  // The clock reads only the active query. Keep filters and unfinished input mounted.
+  let displayed = JSON.stringify(page);
+  const refresh = refreshControl("Refresh startup logs", async (automatic = false) => {
+    if (!automatic) return render();
+    if (ver !== version) return;
+    const next = await api(endpoint);
+    if (ver !== version) return;
+    const signature = JSON.stringify(next);
+    if (signature === displayed) return;
+    showPage(next);
+    displayed = signature;
+  });
+  root.prepend(el("div", {class: "sectionhead"},
+    el("h2", {id: "logs-heading"}, "Startup logs"), refresh.button));
+  startClock(guard(() => refresh.run(true)));
+}
+function logTable(root, view, params) {
+  const sessions = view === "sessions";
   const table = el("table", {class: "records", role: "table"}),
     head = el("tr"),
     body = el("tbody", {role: "rowgroup"});
@@ -569,8 +595,9 @@ async function logs(view, params, ver, enter) {
   for (const h of headings)
     head.append(el("th", { scope: "col" }, h));
   table.append(el("thead", {}, head), body);
+  const wrap = el("div", {class: "tablewrap"}, table);
   const short = (s) => s.length <= 14 ? s : s.slice(0, 8) + "…" + s.slice(-5);
-  for (const row of page.items) {
+  function buildRow(row) {
     const cfg =
       row.config_id == null
         ? text("None")
@@ -631,10 +658,10 @@ async function logs(view, params, ver, enter) {
           resumeCommands(row),
         ]
       : [fmt(row.created_ms), alias, simple(row.intent), cfg, decision, idLink, det];
-    body.append(el("tr", {role: "row"}, ...cells.map((v, i) => el("td", {role: "cell"},
-      el("span", {class: "cell-label", "aria-hidden": "true"}, headings[i]), v))));
+    const rows = [el("tr", {role: "row"}, ...cells.map((v, i) => el("td", {role: "cell"},
+      el("span", {class: "cell-label", "aria-hidden": "true"}, headings[i]), v)))];
     if (!sessions && expanded === row.seq)
-      body.append(
+      rows.push(
         el(
           "tr",
           {role: "row"},
@@ -652,20 +679,46 @@ async function logs(view, params, ver, enter) {
           ),
         ),
       );
+    return rows;
   }
-  let records;
-  if (page.items.length) records = el("div", { class: "tablewrap" }, table);
-  else if (cursors.length > 1) records = empty("No records on this page");
-  else if (params.size) records = empty(sessions ? "No matching sessions" : "No matching startups",
-    null, btn("Clear filters", () => go(view)));
-  else records = sessions
-    ? empty("No session mappings", "No assigned, observed or saved session IDs yet.")
-    : empty("No startup requests", "Only launches through ccp appear here.");
 
-  const root = sessions ? main : ((!enter && $("#startup-logs")) || openDashboard(profiles));
-  root.replaceChildren(filters, records);
-  if (!sessions) root.prepend(el("div", {class: "sectionhead"},
-    el("h2", {id: "logs-heading"}, "Startup logs"), refreshControl("Refresh startup logs", render).button));
+  // Rows stay in descending sequence order. Leave unchanged rows (and their focus)
+  // attached while inserting new launches or replacing a pending decision.
+  let rendered = new Map();
+  return (page) => {
+    const next = new Map();
+    for (const row of page.items) {
+      const key = JSON.stringify(row);
+      next.set(key, rendered.get(key) || buildRow(row));
+    }
+    const anchor = [...body.rows].find(row => row.getBoundingClientRect().bottom > 0);
+    const top = anchor?.getBoundingClientRect().top;
+    for (const [key, rows] of rendered) {
+      if (next.has(key)) continue;
+      for (const row of rows) row.remove();
+    }
+    let cursor = body.firstChild;
+    for (const rows of next.values()) {
+      for (const row of rows) {
+        if (row === cursor) cursor = cursor.nextSibling;
+        else body.insertBefore(row, cursor);
+      }
+    }
+    rendered = next;
+    if (page.items.length) {
+      if (!wrap.isConnected) root.replaceChildren(wrap);
+    } else if (cursors.length > 1) root.replaceChildren(empty("No records on this page"));
+    else if (params.size) root.replaceChildren(empty(sessions ? "No matching sessions" : "No matching startups",
+      null, btn("Clear filters", () => go(view))));
+    else root.replaceChildren(sessions
+      ? empty("No session mappings", "No assigned, observed or saved session IDs yet.")
+      : empty("No startup requests", "Only launches through ccp appear here."));
+    logPagination(root, page);
+    if (anchor?.isConnected && top <= 0) window.scrollBy(0, anchor.getBoundingClientRect().top - top);
+  };
+}
+function logPagination(root, page) {
+  $(".pages", root)?.remove();
   const paginated = cursors.length > 1 || page.next_cursor != null;
   if (!page.items.length && !paginated) return;
   root.append(el(
@@ -819,8 +872,22 @@ function resetTime(ms) {
   return quotaTime(ms, "reset-time",
     el("span", {}, "Resets " + fmt(ms)), " ", el("span", {class: "countdown"}));
 }
-// Initialize new readings locally. One shared clock updates all cards in place.
-function updateQuotaTimes(root = main) {
+// A visibility change wakes the clock immediately. Only fetch logs if a minute is due.
+function startClock(refreshLogs) {
+  const minute = 60000;
+  let due = Date.now() + minute;
+  function tick() {
+    updateQuotaTimes(main);
+    const now = Date.now();
+    if (now >= due) {
+      due = now + minute;
+      refreshLogs?.();
+    }
+    scheduleVisible("clock", tick, Math.min(minute, due - now));
+  }
+  tick();
+}
+function updateQuotaTimes(root) {
   const times = root.querySelectorAll("time.last-updated, time.reset-time");
   const now = Date.now();
   for (const time of times) {
@@ -843,7 +910,6 @@ function updateQuotaTimes(root = main) {
     const label = "· in " + delta;
     if (countdown.textContent !== label) countdown.textContent = label;
   }
-  if (times.length && !foregroundTasks.has("clock")) scheduleVisible("clock", updateQuotaTimes, 60000);
 }
 function quotaDetails(q, windows, dashboard) {
   const s = q.snapshot, details = document.createDocumentFragment();
@@ -1484,6 +1550,8 @@ async function accounts(params, ver, enter) {
           "Create a profile or use an existing directory.",
         ),
   );
+  if (!$(".quota-card time")) cancelTask("clock");
+  else if (!foregroundTasks.has("clock")) startClock();
   if (enter) {
     scheduleVisible("quota", guard(async () => {
       await api("quota/refresh", "POST", { stale_only: true });

@@ -48,7 +48,7 @@ ccp claude
 ccp agy
 ```
 
-The native CLI opens in your terminal. In **Dashboard → Startup logs**, check the account label and routing decision. To see the selection in the terminal instead, run, for example, `CC_PROFILE_DEBUG=1 ccp codex`.
+The native CLI opens in your terminal. In **Dashboard → Startup logs**, check the account label and routing decision. Startup logs refresh once a minute while the dashboard is visible. To see the selection in the terminal instead, run, for example, `CC_PROFILE_DEBUG=1 ccp codex`.
 
 That is all you need for one account. To try rotation, add and enable a second account **for the same provider**, select **Round robin** for that provider under **Settings → New chats**, choose **Save settings**, and start two **new** chats. The startup log will show which account handled each. Resumes do not advance rotation.
 

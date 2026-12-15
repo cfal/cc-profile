@@ -173,7 +173,9 @@ Garcon Amp and Garcon Manager use these one-shot forms for native specialists. C
 
 For Codex, set a **Default** account for the initial `codex mcp list --json` check. It does not advance rotation. The subsequent `exec --ephemeral` uses the configured routing mode. CCP accepts the launchers' feature switches, policy file, disabled skill and MCP entries, and reasoning effort before `exec`. For the full isolation request, CCP repeats the native server listing in the selected account and regenerates only the disabled server names. This keeps that account's servers disabled even when they differ from Default. A failed list stops the one-shot.
 
-The **Dashboard** shows account quotas first, then **Startup logs** with routing decisions, denials, observed IDs and reported exec failures. When CCP rejects a Claude or Codex option during parsing, the log shows a recognized flag name or the argument position, counting from one after the executable. The logs do not track running processes or successful model calls. Full argv, prompts, tokens and proxy URLs are not logged. **Sessions** is a separately paginated, permanent mapping table, not a transcript viewer. Disabling a config blocks future admissions; it cannot revoke a delivered plan or stop an existing process.
+The **Dashboard** shows account quotas first, then **Startup logs** with routing decisions, denials, observed IDs and reported exec failures. The visible log page refreshes once a minute with the current filters. Hiding the tab pauses this check. When you return, the panel fetches the page once if a refresh is due. Use the refresh button beside **Startup logs** to check immediately.
+
+When CCP rejects a Claude or Codex option during parsing, the log shows a recognized flag name or the argument position, counting from one after the executable. The logs do not track running processes or successful model calls. Full argv, prompts, tokens and proxy URLs are not logged. **Sessions** is a separately paginated, permanent mapping table, not a transcript viewer. Disabling a config blocks future admissions; it cannot revoke a delivered plan or stop an existing process.
 
 ### Custom endpoints
 
@@ -203,7 +205,7 @@ Proxy URLs are visible as you type. The panel API and copied commands omit saved
 
 Quota is a **best-effort snapshot**, not a reservation. Dashboard and Accounts show the percentage left and local reset times. Missing business windows are unknown, not exhausted or unlimited. **Last updated** shows how long ago the last successful check finished. Hover over it for the exact local time. During a refresh, the button spins and the previous reading stays visible. Select **Refresh all** on the dashboard to check enabled profiles. Codex cards show credits when reported. Open the profile in Accounts to see spend control details.
 
-While the tab is visible, the panel updates elapsed times and reset countdowns once a minute using the browser clock. This generates no network requests. Hiding the tab pauses the clock and polling. When you return, the panel updates the times immediately and resumes polling for any pending check. Checks already running in `ccpd` can finish while the tab is hidden.
+While the tab is visible, the panel updates elapsed times and reset countdowns once a minute using the browser clock. On the Dashboard the same timer requests the current page of Startup logs. Updating the times requires no quota requests. Hiding the tab pauses the clock and polling. When you return, the panel updates the times immediately and resumes polling for any pending check. Checks already running in `ccpd` can finish while the tab is hidden.
 
 By default, **Settings → Quota display → Hide Antigravity Claude and GPT limits** hides the “Claude and GPT models” windows in Dashboard and Accounts. Clear it and save to show those windows. The daemon continues to refresh them and use the relevant pool for routing either way.
 
