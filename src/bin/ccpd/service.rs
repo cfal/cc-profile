@@ -297,6 +297,24 @@ pub fn web(s: Shared) -> Router {
             }),
         )
         .route(
+            "/favicon.ico",
+            get(|| async {
+                (
+                    [("content-type", "image/vnd.microsoft.icon")],
+                    include_bytes!("../../../web/favicon.ico").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/favicon.svg",
+            get(|| async {
+                (
+                    [("content-type", "image/svg+xml")],
+                    include_str!("../../../web/favicon.svg"),
+                )
+            }),
+        )
+        .route(
             "/icons.svg",
             get(|| async {
                 (

@@ -1430,6 +1430,19 @@ class Panel(unittest.TestCase):
         low, high = sorted(map(luminance, (border, surface)))
         self.assertGreaterEqual((high + 0.05) / (low + 0.05), 3, f"{border} against {surface}")
 
+    def test_favicons_load_before_sign_in(self):
+        service = self.start_service()
+        with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{service.port}")
+            icons = page.locator('link[rel="icon"]').evaluate_all("""links => Promise.all(links.map(async link => {
+                const image = new Image();
+                image.src = link.href;
+                await image.decode();
+                return new URL(link.href).pathname;
+            }))""")
+            self.assertEqual(icons, ["/favicon.ico", "/favicon.svg"])
+
     def test_theme_before_and_after_sign_in(self):
         service = self.start_service()
         with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
