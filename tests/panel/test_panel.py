@@ -24,6 +24,14 @@ class Panel(unittest.TestCase):
         service.setUp()
         return service
 
+    def enabled_profile(self, service, tool, label="Work"):
+        status, profile, _ = service.api("POST", "accounts", {"tool":tool, "label":label, "create":True})
+        self.assertEqual(status, 201, profile)
+        status, profile, _ = service.api("PATCH", f"accounts/{profile['id']}",
+                                         {"enabled":True, "revision":profile["revision"]})
+        self.assertEqual(status, 200, profile)
+        return profile
+
     def test_no_auth_opens_settings_without_password_controls(self):
         service = self.start_service(claim=False)
         service.stop()
@@ -326,7 +334,7 @@ class Panel(unittest.TestCase):
     def test_hidden_only_antigravity_limits_and_zero_codex_resets(self):
         service = self.start_service()
         for tool in ("agy", "codex"):
-            self.assertEqual(service.api("POST", "accounts", {"tool":tool, "label":"Work", "create":True})[0], 201)
+            self.enabled_profile(service, tool)
         with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
             page = browser.new_page()
             count = 0
@@ -544,8 +552,7 @@ class Panel(unittest.TestCase):
 
     def test_antigravity_session_id_copy_over_http(self):
         service = self.start_service()
-        status, profile, _ = service.api("POST","accounts",{"tool":"agy","label":"Offline","create":True})
-        self.assertEqual(status, 201)
+        profile = self.enabled_profile(service, "agy", "Offline")
         uid = "acp:fixture session's ID?x=1&y=2"
         with closing(sqlite3.connect(service.root/"state/cc-profile/router.sqlite3")) as db, db:
             db.execute("INSERT INTO sessions(tool,native_id,owner,evidence,workspace,bound_ms,last_routed_ms) "
@@ -766,6 +773,67 @@ class Panel(unittest.TestCase):
                                      page.get_by_role("button", name="Refresh sign-in status").bounding_box()["x"])
                 self.check_layout(page, "codex-identity-"+scheme)
 
+    def test_dashboard_hides_disabled_profiles_and_restores_their_history(self):
+        service = self.start_service()
+        self.assertNotEqual(service.cli("claude", "-p", "--settings=fixture").returncode, 0)
+        archived = service.account("claude", "Archived")
+        self.assertEqual(service.cli("claude", "fixture").returncode, 0)
+        def disable(profile):
+            status, _, _ = service.api("PATCH", f"accounts/{profile['id']}",
+                                       {"enabled":False, "revision":profile["revision"]})
+            self.assertEqual(status, 200)
+        disable(archived)
+        active = service.account("claude", "Active")
+        self.assertEqual(service.cli("claude", "fixture").returncode, 0)
+
+        history = service.api("GET", "startups")[1]["items"]
+
+        with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
+            page = browser.new_page()
+            page.clock.install(time="2030-01-01T00:00:00Z")
+            page.clock.pause_at("2030-01-01T00:01:00Z")
+            page.route("**/api/v1/quota/refresh", lambda route: route.fulfill(json={}))
+            self.open_grant_page(page, service, f"dashboard?config_id={archived['id']}")
+            logs = page.get_by_role("region", name="Startup logs")
+            config = logs.get_by_role("combobox", name="Config")
+            expect(config.locator("option")).to_have_text(["All", "Claude / Active"])
+            expect(page.locator(".quota-card")).to_have_count(1)
+            expect(page.locator("main")).not_to_contain_text("Archived")
+            expect(logs.get_by_title(history[0]["native_id"])).to_be_visible()
+            expect(logs).to_contain_text("--settings")
+            expect(page.locator("#dashboard-refresh")).to_have_attribute("aria-busy", "false")
+
+            # A change in another tab is picked up by the existing log timer.
+            search = logs.get_by_role("searchbox")
+            search.fill("unfinished")
+            disable(active)
+            page.clock.fast_forward(60000)
+            expect(page.locator(".quota-card")).to_have_count(0)
+            expect(page.locator("#dashboard-refresh")).to_be_hidden()
+            expect(search).to_be_focused()
+            expect(search).to_have_value("unfinished")
+            search.fill("")
+            expect(config.locator("option")).to_have_text(["All"])
+            expect(logs).not_to_contain_text("Active")
+            expect(logs).to_contain_text("--settings")
+            checks = []
+            page.on("request", lambda r: checks.append(r.url) if r.url.endswith("/quota/refresh") else None)
+            page.reload()
+            expect(page.get_by_text("No enabled profiles.", exact=False)).to_be_visible()
+            expect(page.locator(".quota-card")).to_have_count(0)
+            self.assertEqual(checks, [])
+            page.get_by_role("link", name="Manage accounts").click()
+            expect(page.locator(".account-row")).to_have_count(2)
+            page.get_by_role("link", name="Sessions").click()
+            expect(page.get_by_title(history[1]["native_id"])).to_be_visible()
+            page.get_by_role("button", name="Archived", exact=True).click()
+            page.get_by_role("checkbox", name="Enable profile").check()
+            expect(page.locator(".account-row", has_text="Archived")).to_contain_text("Enabled")
+            page.get_by_role("link", name="Dashboard").click()
+            expect(config.locator("option")).to_have_text(["All", "Claude / Archived"])
+            expect(page.get_by_role("link", name="Claude / Archived")).to_be_visible()
+            expect(logs.get_by_title(history[1]["native_id"])).to_be_visible()
+
     def test_dashboard_quotas_above_independent_startup_filters(self):
         service = self.start_service()
         claude = service.account("claude", "Work")
@@ -773,8 +841,10 @@ class Panel(unittest.TestCase):
         (home / ".credentials.json").write_text('{"claudeAiOauth":{"accessToken":"private-test-token"}}')
         hold = home / "hold-fetch"
         hold.touch()
-        status, codex, _ = service.api("POST", "accounts", {"tool":"codex", "label":"Work", "create":True})
-        self.assertEqual(status, 201)
+        codex = self.enabled_profile(service, "codex")
+        (Path(codex["home"]) / "fixture-windows.json").write_text(json.dumps({
+            "planType": "pro", "primary":{"windowDurationMins":300,"usedPercent":0,"resetsAt":2000000000},
+            "credits":{"balance":"0"}, "spendControlReached":False}))
         with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
             page = browser.new_page(viewport={"width":1240, "height":850})
             page.clock.set_fixed_time("2033-05-15T04:00:00Z")
@@ -785,7 +855,8 @@ class Panel(unittest.TestCase):
             logs = page.get_by_role("region", name="Startup logs")
             expect(page.get_by_role("link", name="Dashboard")).to_have_attribute("aria-current","page")
             expect(logs.get_by_role("combobox",name="Tool",exact=True)).to_have_value("codex")
-            expect(overview.locator('.quota-card button[aria-busy="true"]')).to_have_count(1)
+            claude_card = overview.locator(".quota-card").filter(has=page.get_by_role("link", name="Claude / Work"))
+            expect(claude_card.get_by_role("button", name="Refresh quota")).to_have_attribute("aria-busy", "true")
             expect(overview).not_to_contain_text("Checking quota")
             search = logs.get_by_role("searchbox")
             search.fill("unfinished")
@@ -794,27 +865,20 @@ class Panel(unittest.TestCase):
             expect(search).to_have_value("unfinished")
             expect(search).to_be_focused()
             search.fill("")
-            disabled = overview.locator("section").filter(has=page.get_by_role("link",name="Codex / Work"))
-            expect(disabled).to_contain_text("Disabled")
-            expect(disabled).to_contain_text("Not checked")
-            expect(disabled.get_by_role("button", name="Use reset", exact=True)).to_be_enabled()
-            (Path(codex["home"]) / "fixture-windows.json").write_text(json.dumps({
-                "planType": "pro", "primary":{"windowDurationMins":300,"usedPercent":0,"resetsAt":2000000000},
-                "credits":{"balance":"0"}, "spendControlReached":False}))
-            disabled.get_by_role("button",name="Refresh quota",exact=True).click()
-            expect(disabled).to_contain_text("100% left")
-            expect(disabled.get_by_role("button", name="Use reset (2)", exact=True)).to_be_visible()
+            codex_card = overview.locator("section").filter(has=page.get_by_role("link",name="Codex / Work"))
+            expect(codex_card).to_contain_text("100% left")
+            expect(codex_card.get_by_role("button", name="Use reset (2)", exact=True)).to_be_visible()
             expect(overview.get_by_role("heading", name="Account quotas")).to_have_count(0)
-            expect(disabled).not_to_contain_text("Earned resets available")
-            expect(disabled).not_to_contain_text("Spend control")
-            expect(disabled).to_contain_text("Credits: 0")
-            expect(disabled.locator(".provider-name")).to_have_text("Codex (pro)")
-            expect(disabled.get_by_role("link", name="Codex / Work")).to_have_accessible_description("Plan: pro")
+            expect(codex_card).not_to_contain_text("Earned resets available")
+            expect(codex_card).not_to_contain_text("Spend control")
+            expect(codex_card).to_contain_text("Credits: 0")
+            expect(codex_card.locator(".provider-name")).to_have_text("Codex (pro)")
+            expect(codex_card.get_by_role("link", name="Codex / Work")).to_have_accessible_description("Plan: pro")
             expect(overview.locator(".provider-name").first).to_have_text("Claude (max)")
             expect(overview.locator(".last-updated")).to_have_count(2)
             expect(overview).not_to_contain_text("CLI checked")
             self.assertLess(overview.bounding_box()["y"] + overview.bounding_box()["height"], logs.bounding_box()["y"])
-            countdown = disabled.get_by_text("· in 3d", exact=True)
+            countdown = codex_card.get_by_text("· in 3d", exact=True)
             for width in [1240, 780, 320]:
                 page.set_viewport_size({"width":width, "height":850})
                 self.check_layout(page,"dashboard-" + str(width))
@@ -823,14 +887,14 @@ class Panel(unittest.TestCase):
                 }"""), 1)
                 if width == 780:
                     first = overview.locator("section").first.bounding_box()
-                    self.assertEqual(disabled.bounding_box()["y"], first["y"])
+                    self.assertEqual(codex_card.bounding_box()["y"], first["y"])
                     self.assertLess(first["width"], 400)
                 if width <= 780:
-                    instant = disabled.locator("time span").first.bounding_box()
-                    meter = disabled.get_by_role("progressbar").bounding_box()
+                    instant = codex_card.locator("time span").first.bounding_box()
+                    meter = codex_card.get_by_role("progressbar").bounding_box()
                     self.assertEqual(instant["y"], countdown.bounding_box()["y"])
                     self.assertGreater(instant["y"], meter["y"] + meter["height"])
-            disabled.get_by_role("link",name="Codex / Work").click()
+            codex_card.get_by_role("link",name="Codex / Work").click()
             expect(page).to_have_url(f"http://127.0.0.1:{service.port}/#accounts?tool=codex&id={codex['id']}")
             expect(page.get_by_role("heading",name="Sign-in status")).to_be_visible()
             expect(page.locator(".detail")).to_contain_text("Spend control: Reported")
@@ -846,7 +910,7 @@ class Panel(unittest.TestCase):
 
     def test_quota_clock_and_polling_pause_while_hidden(self):
         service = self.start_service()
-        service.api("POST", "accounts", {"tool":"claude", "label":"Work", "create":True})
+        service.account("claude", "Work")
         accounts = service.api("GET", "accounts?tool=claude")[1]
         with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
             page = browser.new_page(viewport={"width":320, "height":720})
@@ -859,6 +923,7 @@ class Panel(unittest.TestCase):
             accounts["items"][0]["quota"] = quota
             page.route("**/accounts?tool=claude", lambda route: route.fulfill(json=accounts))
             page.route("**/accounts/*/quota/refresh", lambda route: route.fulfill(json={}))
+            page.route("**/api/v1/quota/refresh", lambda route: route.fulfill(json={}))
             page.add_init_script("""
                 window.setHidden = hidden => {
                     Object.defineProperty(document, 'hidden', {configurable: true, value: hidden});
@@ -880,7 +945,8 @@ class Panel(unittest.TestCase):
             expect(updated).to_have_attribute("title", re.compile(".+"))
             expect(card.locator(".countdown")).to_have_text("· in 12 min")
             logs = page.get_by_role("button", name="Refresh startup logs")
-            startups = "/api/v1/startups?"
+            expect(page.get_by_role("button", name="Refresh all enabled quotas")).to_have_attribute("aria-busy", "false")
+            startups = "/api/v1/startups?dashboard=true"
             page.evaluate("requests.length = 0")
             page.clock.fast_forward(minute // 2)
             page.evaluate("setHidden(true); setHidden(false)")
@@ -926,7 +992,6 @@ class Panel(unittest.TestCase):
             self.assertEqual(page.evaluate("requests"), [startups])
 
             # Opening a view in the background defers even its initial quota check.
-            page.route("**/api/v1/quota/refresh", lambda route: route.fulfill(json={}))
             page.evaluate("setHidden(true); location.hash = 'accounts?tool=claude'")
             expect(page.locator(".detail .last-updated")).to_have_text("Last updated 2 days ago")
             page.evaluate("requests.length = 0")
@@ -995,19 +1060,19 @@ class Panel(unittest.TestCase):
             logs = page.get_by_role("region", name="Startup logs")
             expect(logs).to_contain_text("--settings")
             held = []
-            page.route("**/api/v1/startups?", lambda route: held.append(route))
-            with page.expect_request("**/api/v1/startups?"):
+            page.route("**/api/v1/startups?dashboard=true", lambda route: held.append(route))
+            with page.expect_request("**/api/v1/startups?dashboard=true"):
                 page.clock.fast_forward(60000)
             page.clock.fast_forward(60000)
             expect(logs.get_by_role("button", name="Refresh startup logs")).to_have_attribute("aria-busy", "true")
             self.assertEqual(len(held), 1)
             logs.get_by_role("combobox", name="Tool").select_option("codex")
             expect(logs).to_contain_text("No matching startups")
-            with page.expect_response("**/api/v1/startups?"):
+            with page.expect_response("**/api/v1/startups?dashboard=true"):
                 held[0].continue_()
             expect(logs).not_to_contain_text("--settings")
-            endpoint = "**/api/v1/startups?tool=codex"
-            changed = service.api("GET", "startups?tool=claude")[1]
+            endpoint = "**/api/v1/startups?tool=codex&dashboard=true"
+            changed = service.api("GET", "startups?tool=claude&dashboard=true")[1]
             record = changed["items"][0]
             record.update(tool="codex", intent="new", state="pending", reason="round_robin", rejected_option=None)
             page.route(endpoint, lambda route: route.fulfill(json=changed), times=1)
@@ -1033,22 +1098,21 @@ class Panel(unittest.TestCase):
 
     def test_quota_poll_keeps_card_controls_interactive(self):
         service = self.start_service()
-        for tool in ["claude", "codex"]:
-            status, profile, _ = service.api("POST", "accounts", {"tool":tool, "label":"Work", "create":True})
-            self.assertEqual(status, 201)
-            if tool == "claude":
-                home = Path(profile["home"])
+        home = Path(service.account("claude", "Work")["home"])
+        profile = self.enabled_profile(service, "codex")
         (home / ".credentials.json").write_text('{"claudeAiOauth":{"accessToken":"private-test-token"}}')
         hold = home / "hold-fetch"
         hold.touch()
         with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
             page = browser.new_page(viewport={"width":1240, "height":850})
+            page.route("**/api/v1/quota/refresh", lambda route: route.fulfill(json={}))
             page.goto(f"http://127.0.0.1:{service.port}")
             page.get_by_label("Password", exact=True).fill(service.password)
             page.get_by_role("button", name="Sign in").click()
             overview = page.get_by_role("region", name="Account quotas")
             card = overview.locator("section").filter(has=page.get_by_role("link", name="Claude / Work"))
             refresh = card.get_by_role("button", name="Refresh quota")
+            expect(page.get_by_role("button", name="Refresh all enabled quotas")).to_have_attribute("aria-busy", "false")
             posts = []
             page.on("request", lambda req: posts.append(req.url) if req.method == "POST" and req.url.endswith("/quota/refresh") else None)
             held = []
@@ -1199,7 +1263,7 @@ class Panel(unittest.TestCase):
 
     def test_reset_grants_require_a_fresh_list_selection_and_confirmation(self):
         service = self.start_service()
-        _, c, _ = service.api("POST", "accounts", {"tool":"codex","label":"Work","create":True})
+        c = service.account("codex", "Work")
         service.api("POST", "accounts", {"tool":"claude","label":"Personal","create":True})
         base = f"/api/v1/accounts/{c['id']}"
         with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:

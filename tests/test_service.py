@@ -254,6 +254,29 @@ class Service(unittest.TestCase):
         rows = self.api("GET", "startups?tool=claude")[1]["items"]
         self.assertEqual([r["reason"] for r in rows], ["current_missing", "current", "no_current"])
 
+    def test_dashboard_filters_disabled_startups_before_pagination(self):
+        self.assertNotEqual(self.cli("claude", "-p", "--settings=fixture").returncode, 0)
+        archived = self.account("claude", "archived")
+        self.assertEqual(self.cli("claude", "fixture").returncode, 0)
+        status, _, _ = self.api("PATCH", f"accounts/{archived['id']}",
+                                {"enabled":False, "revision":archived["revision"]})
+        self.assertEqual(status, 200)
+        active = self.account("claude", "active")
+        self.assertEqual(self.cli("claude", "fixture").returncode, 0)
+
+        history = self.api("GET", "startups")[1]
+        self.assertNotIn("enabled_config_ids", history)
+        self.assertEqual([r["label"] for r in history["items"]], ["active", "archived", None])
+        query = "startups?dashboard=true&limit=1"
+        first = self.api("GET", query)[1]
+        self.assertEqual(first["enabled_config_ids"], [active["id"]])
+        self.assertEqual(first["items"], history["items"][:1])
+        second = self.api("GET", query + f"&before={first['next_cursor']}")[1]
+        self.assertEqual(second["items"], history["items"][2:])
+        self.assertIsNone(second["next_cursor"])
+        self.assertEqual(self.api("GET", query + f"&config_id={archived['id']}")[1]["items"], [])
+        self.assertEqual(self.api("GET", "sessions?dashboard=true")[1], self.api("GET", "sessions")[1])
+
     def test_provider_aliases_route_with_distinct_daemon_and_shell_paths(self):
         for tool in ("codex", "claude"):
             c = self.account(tool, tool + "-work")

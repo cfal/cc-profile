@@ -295,7 +295,7 @@ const passwordInput = (name, autocomplete, props = {}) => el("input", {
 function passwordForm() {
   resetDialog?.close();
   resetAttempts.clear();
-  readDashboardQuotas = null;
+  dashboard = null;
   $("#dashboard-refresh")?.remove();
   selectedIdentity = null;
   accountQuota = null;
@@ -520,6 +520,7 @@ async function logs(view, params, ver, enter) {
     result = params.get("state") || "";
   const q = new URLSearchParams(params);
   if (cursors.at(-1)) q.set("before", cursors.at(-1));
+  if (!sessions) q.set("dashboard", "true");
   const endpoint = (sessions ? "sessions" : "startups") + "?" + q;
   const [page, profiles, prefs] = await Promise.all([
     api(endpoint),
@@ -528,7 +529,6 @@ async function logs(view, params, ver, enter) {
   ]);
   if (ver !== version) return;
   if (prefs) hideAgyLimits = prefs.hide_agy_claude_gpt_limits;
-  const configs = profiles.filter((c) => !t || c.tool === t);
   function filter(k, v) {
     const next = Object.fromEntries(params);
     next[k] = v;
@@ -538,12 +538,18 @@ async function logs(view, params, ver, enter) {
   const chooser = (k, caption, rows, val) =>
     el("label", {}, caption, select(rows, val, { onchange: (e) => filter(k, e.target.value) }));
   const byTool = chooser("tool", "Tool", [["", "All"], ...Object.entries(names)], t);
-  const byConfig = chooser(
-    "config_id",
-    "Config",
-    [["", "All"], ...configs.map((c) => [c.id, t ? c.label : names[c.tool] + " / " + c.label])],
-    id,
-  );
+  function configPicker(rows) {
+    const configs = rows.filter(c => (sessions || c.enabled) && (!t || c.tool === t));
+    if (!sessions && id && !configs.some(c => String(c.id) === id)) {
+      params.delete("config_id");
+      location.replace("#dashboard" + (params.size ? "?" + params : ""));
+      return;
+    }
+    return chooser("config_id", "Config",
+      [["", "All"], ...configs.map(c => [c.id, t ? c.label : names[c.tool] + " / " + c.label])], id);
+  }
+  let byConfig = configPicker(profiles);
+  if (!byConfig) return;
   const search = el("input", {
     type: "search",
     value: params.get("native_id") || "",
@@ -561,7 +567,11 @@ async function logs(view, params, ver, enter) {
     el("label", {}, icon("search"), search),
     sessions && refreshControl("Refresh", render).button,
   );
-  const root = sessions ? main : ((!enter && $("#startup-logs")) || openDashboard(profiles));
+  if (!sessions) {
+    if (dashboard) dashboard.draw(profiles);
+    else dashboard = openDashboard(profiles);
+  }
+  const root = sessions ? main : dashboard.log;
   const results = el("div");
   root.replaceChildren(filters, results);
   const showPage = logTable(results, view, params);
@@ -575,6 +585,15 @@ async function logs(view, params, ver, enter) {
     if (ver !== version) return;
     const next = await api(endpoint);
     if (ver !== version) return;
+    if (!dashboard.matches(next.enabled_config_ids)) {
+      const rows = await loadProfiles();
+      if (ver !== version) return;
+      const picker = configPicker(rows);
+      if (!picker) return;
+      byConfig.replaceWith(picker);
+      byConfig = picker;
+      dashboard.draw(rows);
+    }
     const signature = JSON.stringify(next);
     if (signature === displayed) return;
     showPage(next);
@@ -975,7 +994,7 @@ const resetOutcomes = {
 // Never persist grant handles. Keep an in-flight or uncertain attempt bound to its
 // original profile so reopening the dialog cannot silently substitute a new grant.
 const resetAttempts = new Map();
-let resetDialog, readDashboardQuotas;
+let resetDialog, dashboard;
 function checkResetProfile(profiles) {
   if (resetDialog && !profiles.some(c => c.id === resetDialog.id && c.revision === resetDialog.revision))
     resetDialog.close();
@@ -1065,7 +1084,7 @@ function openResetGrants(c) {
     try {
       const {view} = locationState();
       if (view === "accounts") await render();
-      if (view === "dashboard") await (readDashboardQuotas || render)();
+      if (view === "dashboard") await (dashboard ? dashboard.read() : render());
       return true;
     } catch {
       return false;
@@ -1141,7 +1160,6 @@ function quotaCard(c, {showProfile = false, refreshed = render} = {}) {
   const accountName = showProfile && text("", "quota-name");
   const link = showProfile && el("a", {class: "quota-link", href: "#accounts?tool=" + c.tool + "&id=" + c.id},
     provider, accountName);
-  const badge = showProfile && pill("Disabled");
   let displayedQuota;
   const refresh = refreshControl("Refresh quota", async () => {
     await api("accounts/" + c.id + "/quota/refresh", "POST", {});
@@ -1155,7 +1173,7 @@ function quotaCard(c, {showProfile = false, refreshed = render} = {}) {
       openResetGrants(c);
   }, "layers");
   const section = el("section", {class: "quota-card"}, el("div", {class: "sectionhead"},
-    el("h3", {}, showProfile ? [link, badge] : "Quota & resets"), refresh.button), body,
+    el("h3", {}, link || "Quota & resets"), refresh.button), body,
     resets && el("div", {class: "quota-footer"}, credits, resets));
   function update(profile) {
     c = profile;
@@ -1171,7 +1189,6 @@ function quotaCard(c, {showProfile = false, refreshed = render} = {}) {
         accountName.textContent = profile.label;
         link.setAttribute("aria-label", names[profile.tool] + " / " + profile.label);
       }
-      badge.hidden = profile.enabled;
     }
     // Only the refresh button changes while a check is in progress.
     const {loading, ...reading} = profile.quota;
@@ -1201,11 +1218,12 @@ function openDashboard(profiles) {
   const grid = el("div", {class: "quota-grid"});
   const cards = new Map();
   const empty = el("p", {}, "No profiles yet. ", el("a", {href: "#accounts"}, "Add a profile"));
+  const inactive = el("p", {}, "No enabled profiles. ", el("a", {href: "#accounts"}, "Manage accounts"));
   const all = refreshControl("Refresh all enabled quotas", async (staleOnly = false) => {
     await api("quota/refresh", "POST", {stale_only: staleOnly});
     await read();
   });
-  const overview = el("section", {"aria-label": "Account quotas"}, grid, empty);
+  const overview = el("section", {"aria-label": "Account quotas"}, grid, empty, inactive);
   all.button.id = "dashboard-refresh";
   all.button.append(text("Refresh all", "refresh-label"));
   $(".header-actions").prepend(all.button);
@@ -1214,18 +1232,29 @@ function openDashboard(profiles) {
 
   // Quota polling replaces only the meters, never a log filter being edited.
   let seq = 0;
+  function matches(ids) {
+    return ids.length === cards.size && ids.every(id => cards.has(id));
+  }
   async function read() {
     if (!overview.isConnected) return;
     if (document.hidden) return scheduleVisible("quota", guard(read));
     cancelTask("quota");
     const current = ++seq;
-    const rows = await loadProfiles();
-    if (current === seq && overview.isConnected) draw(rows);
+    const profiles = await loadProfiles();
+    if (current !== seq || !overview.isConnected) return;
+    if (!matches(profiles.filter(c => c.enabled).map(c => c.id))) return render();
+    draw(profiles);
   }
-  function draw(rows) {
+  function draw(profiles) {
+    seq++;
+    cancelTask("quota");
+    const rows = profiles.filter(c => c.enabled);
     checkResetProfile(rows);
-    all.update(rows.some((c) => c.enabled && c.quota.loading), !rows.some((c) => c.enabled));
-    empty.hidden = rows.length > 0;
+    const loading = rows.some(c => c.quota.loading);
+    all.update(loading, !rows.length);
+    all.button.hidden = !rows.length;
+    empty.hidden = profiles.length > 0;
+    inactive.hidden = !profiles.length || rows.length > 0;
     const ids = new Set(rows.map((c) => c.id));
     for (const [id, card] of cards) {
       if (!ids.has(id)) {
@@ -1242,12 +1271,11 @@ function openDashboard(profiles) {
         grid.insertBefore(added.section, grid.children[i] || null);
       }
     });
-    if (rows.some((c) => c.quota.loading)) scheduleVisible("quota", guard(read), 1000);
+    if (loading) scheduleVisible("quota", guard(read), 1000);
   }
-  readDashboardQuotas = read;
   draw(profiles);
-  if (profiles.some((c) => c.enabled)) scheduleVisible("quota", guard(() => all.run(true)));
-  return log;
+  if (cards.size) scheduleVisible("quota", guard(() => all.run(true)));
+  return {log, draw, read, matches};
 }
 // A poll or full Accounts refresh may overlap a cancel/retry. Only use a
 // status read taken after the latest action in this tab has settled.
@@ -1576,7 +1604,7 @@ async function render() {
     accountRefresh = null;
   }
   if (view !== "dashboard") {
-    readDashboardQuotas = null;
+    dashboard = null;
     $("#dashboard-refresh")?.remove();
   }
   lastView = view;

@@ -689,6 +689,11 @@ impl Store {
         };
         let mut sql =
             format!("{sql} FROM {table} s LEFT JOIN configs c ON c.id=s.{owner} WHERE s.seq < ?");
+        let dashboard = !sessions && q.dashboard;
+        if dashboard {
+            // Filter before pagination, keeping denials that never selected a profile.
+            sql.push_str(" AND (s.config_id IS NULL OR c.enabled=1)");
+        }
         let mut args: Vec<SqlValue> = vec![q.before.unwrap_or(i64::MAX).into()];
         for (col, val) in [
             ("tool", q.tool.as_deref()),
@@ -721,7 +726,16 @@ impl Store {
         } else {
             None
         };
-        Ok(json!({"items":items,"next_cursor":cursor}))
+        let mut page = json!({"items":items,"next_cursor":cursor});
+        if dashboard {
+            // Let the existing log poll detect changes made in another tab.
+            let ids = db
+                .prepare("SELECT id FROM configs WHERE enabled=1 ORDER BY id")?
+                .query_map([], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            page["enabled_config_ids"] = ids.into();
+        }
+        Ok(page)
     }
 }
 fn history_row(r: &Row, sessions: bool) -> rusqlite::Result<Value> {
@@ -757,6 +771,8 @@ fn history_row(r: &Row, sessions: bool) -> rusqlite::Result<Value> {
 }
 #[derive(Default, Deserialize)]
 pub struct Page {
+    #[serde(default)]
+    pub dashboard: bool,
     pub tool: Option<String>,
     pub native_id: Option<String>,
     pub config_id: Option<i64>,
