@@ -204,13 +204,10 @@ enum Probe {
     Launcher,
     Forwarder,
 }
-async fn probe(bin: &Path, cwd: &Path, fingerprint: &str) -> Probe {
+async fn probe(mut cmd: Command, fingerprint: &str) -> Probe {
     let Ok(Ok(out)) = tokio::time::timeout(
         Duration::from_secs(5),
-        clean_command(bin, cwd, None)
-            .env(VERSION_PROBE, "1")
-            .arg("--version")
-            .output(),
+        cmd.env(VERSION_PROBE, "1").arg("--version").output(),
     )
     .await
     else {
@@ -233,6 +230,23 @@ async fn probe(bin: &Path, cwd: &Path, fingerprint: &str) -> Probe {
         Probe::Version(String::new())
     }
 }
+
+pub(crate) async fn verify_agy(bin: &Path, runtime: &Path) -> Result<()> {
+    let fingerprint = stamp(bin);
+    let mut cmd = clean_command(bin, runtime, None);
+    cmd.env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env("XDG_RUNTIME_DIR", runtime)
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    let Probe::Version(version) = probe(cmd, &fingerprint).await else {
+        return Err(unsupported_build());
+    };
+    crate::agy::require_version(&version)?;
+    if fingerprint.is_empty() || stamp(bin) != fingerprint {
+        return Err(unsupported_build());
+    }
+    Ok(())
+}
+
 type Candidates = Vec<(PathBuf, bool, String)>;
 
 pub struct Installed {
@@ -282,7 +296,7 @@ impl Installed {
         let tool = self.tool;
         for (bin, known_alias, fingerprint) in candidates {
             if !*known_alias {
-                match probe(bin, cwd, fingerprint).await {
+                match probe(clean_command(bin, cwd, None), fingerprint).await {
                     Probe::Version(v) => {
                         return Build::from_version(tool, bin.clone(), fingerprint.clone(), v);
                     }
@@ -315,22 +329,25 @@ impl Build {
                 bin.display()
             );
         }
-        // Identify the CLI's version report, not a particular release number.
-        let release = match tool {
-            // Some Claude packages report the bare version without the product label.
-            "claude" => Some(version.strip_suffix(" (Claude Code)").unwrap_or(&version)),
-            "codex" => version
-                .strip_prefix("codex-cli ")
-                .and_then(|s| s.split_whitespace().next()),
-            "agy" => Some(version.strip_prefix("agy ").unwrap_or(&version)),
-            _ => None,
-        };
-        let supported = release.is_some_and(|v| {
+        let looks_like_version = |v: &str| {
             let v = v.strip_prefix('v').unwrap_or(v);
             v.as_bytes().first().is_some_and(u8::is_ascii_digit)
                 && v.contains('.')
                 && !v.contains(char::is_whitespace)
-        });
+        };
+        let supported = match tool {
+            // Some Claude packages report the bare version without the product label.
+            "claude" => {
+                looks_like_version(version.strip_suffix(" (Claude Code)").unwrap_or(&version))
+            }
+            "codex" => version
+                .strip_prefix("codex-cli ")
+                .and_then(|s| s.split_whitespace().next())
+                .is_some_and(looks_like_version),
+            // Only AgY relies on undocumented storage flags.
+            "agy" => version == crate::agy::VERIFIED_VERSION,
+            _ => false,
+        };
         Self {
             bin,
             fingerprint,

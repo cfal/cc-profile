@@ -4,6 +4,8 @@ Use multiple Claude Code, Codex, or Antigravity accounts on one Linux machine wi
 
 `ccp` is the launcher. `ccpd` is the local router and serves the web panel. You still use the real provider CLI, its sign-in flow, and your existing subscription. You only need to install the providers you use.
 
+**Antigravity requires native AgY 1.6.1 exactly.** CCP uses undocumented `--gemini_dir` and `--app_data_dir` flags to keep Google logins and histories separate while preserving your normal `HOME`. CCP refuses other AgY versions until the [upgrade checks](docs/antigravity.md#verifying-an-agy-upgrade) pass and the version requirement is updated.
+
 ## Quickstart
 
 ### 1. Install and start the router
@@ -61,7 +63,7 @@ That is all you need for one account. To try rotation, add and enable a second a
 | Resume a terminal session | `ccp claude --resume <uuid>` | `ccp codex resume <uuid>` | `ccp agy --conversation <uuid>` |
 | Check the default account | `ccp claude auth status` | `ccp codex login status` | `ccp agy models` (catalog access) |
 
-**Sessions** is the easiest way to resume: find the session, copy its command, and run it from the intended workspace. AgY 1.5.16+ also accepts `--resume <uuid>` and `-r <uuid>`. Use an exact ID, not a picker or “most recent”: different accounts have different histories. For Codex and AgY, a startup may show **Unknown** even after a saved session appears. CCP can identify the account from the saved file without knowing which terminal created it.
+**Sessions** is the easiest way to resume: find the session, copy its command, and run it from the intended workspace. AgY also accepts `--resume <uuid>` and `-r <uuid>`. Use an exact ID, not a picker or “most recent”: different accounts have different histories. For Codex and AgY, a startup may show **Unknown** even after a saved session appears. CCP can identify the account from the saved file without knowing which terminal created it.
 
 **For editors and other clients:** configure the executable as `ccp` with arguments `["agy", "acp"]` or `["codex", "app-server"]` for the corresponding protocol. Clients that expect a provider-named executable can use a [launcher symlink on PATH](docs/reference.md#shells-and-automation). Leave the genuine provider binary installed; don't replace it with the symlink. See the [Garcon setup](docs/reference.md#garcon-executors) for executor settings and history limitations.
 
@@ -134,7 +136,7 @@ Overrides must be absolute paths. Set them consistently in your shell and servic
 | Native binary missing or wrong after an upgrade | Open **Settings → Binary versions** and refresh. Check both PATHs, including `node` for npm installs. The real executable must not be a link back to CCP. |
 | New chats work, but status or model discovery fails | Set an enabled **Default** account for that provider. For AgY, **Refresh sign-in status** checks the selected profile's catalog; a local login file alone does not prove access. |
 | A resume is refused | Check the exact ID in **Sessions**, that the owner is enabled and still points to the original directory, and that the native saved session still exists. Don't register a replacement account to fix a sticky session. |
-| Commands see a different home under AgY | Plain AgY chats, print, models and quota use the account's `HOME`. ACP and ACP login preserve the caller's `HOME` and `XDG_CONFIG_HOME` for tools; storage flags select the Google account. ACP profiles can share plugin credentials. See [Antigravity on Linux](docs/antigravity.md). |
+| Tool caches in an old AgY profile | New launches preserve `HOME` and `XDG_CONFIG_HOME` for tools. AgY storage flags select the profile's Google login and history. CCP leaves existing files in place. Profiles can share plugin credentials. See [Antigravity on Linux](docs/antigravity.md). |
 | Forgot the panel password | Run `ccpd set-password` as the daemon user with the same data path. This signs out browsers, not native agents. |
 
 See the [full reference](docs/reference.md) for supported invocation forms, protocol browse limits, provider-specific behavior, and [verification commands](docs/reference.md#verification).

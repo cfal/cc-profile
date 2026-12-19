@@ -16,27 +16,36 @@ NATIVE = r'''
 import json, os, pathlib, sys
 tool = pathlib.Path(sys.argv[0]).name
 if sys.argv[1:] == ["--version"]:
-    print({"claude":"2.1.329 (Claude Code)", "codex":"codex-cli 0.171.0", "agy":"1.5.14"}[tool])
+    print({"claude":"2.1.329 (Claude Code)", "codex":"codex-cli 0.171.0", "agy":"1.6.1"}[tool])
     sys.exit()
-key = {"claude":"CLAUDE_CONFIG_DIR", "codex":"CODEX_HOME", "agy":"HOME"}[tool]
-if tool == "codex" and sys.argv[1:4] == ["mcp","list","--json"]:
-    home = pathlib.Path(os.environ[key])
-    assert not sys.stdin.buffer.read()
-    (home/"mcp-list").write_text(json.dumps([sys.argv[1:],os.getcwd(),os.getenv("HTTPS_PROXY")]))
-    print((home/"servers").read_text())
-    sys.exit()
+args = sys.argv[1:]
 if tool == "agy":
+    assert args[0].startswith("--gemini_dir=") and args[1] == "--app_data_dir=antigravity-cli"
+    gemini = pathlib.Path(args[0].removeprefix("--gemini_dir="))
+    assert gemini.is_absolute() and gemini.name == ".gemini"
+    home = gemini.parent
+    args = args[2:]
+    assert os.environ["HOME"] == os.environ["FIXTURE_CALLER_HOME"]
+    assert os.environ["XDG_CONFIG_HOME"] == os.environ["FIXTURE_CALLER_CONFIG"]
     assert os.getenv("AGY_ACP_FORCE_FILE_STORAGE")=="1"
     assert not os.getenv("DBUS_SESSION_BUS_ADDRESS")
     runtime=pathlib.Path(os.environ["XDG_RUNTIME_DIR"])
     assert runtime.is_dir() and not (runtime/"bus").exists()
-    if sys.argv[1:] == ["--print=fixture-save-history"]:
-        directory = pathlib.Path(os.environ[key])
+    if args == ["--print=fixture-save-history"]:
+        directory = home
         for part in (".gemini", "antigravity-cli", "conversations"):
             directory = directory / part
             directory.mkdir(mode=0o700, exist_ok=True)
         (directory/"90000000-0000-4000-8000-000000000001.db").write_bytes(b"fixture")
-print(json.dumps([sys.argv[1:],os.environ[key],os.getcwd(),os.getenv("HTTPS_PROXY")]),flush=True)
+else:
+    key = {"claude":"CLAUDE_CONFIG_DIR", "codex":"CODEX_HOME"}[tool]
+    home = pathlib.Path(os.environ[key])
+if tool == "codex" and args[:3] == ["mcp","list","--json"]:
+    assert not sys.stdin.buffer.read()
+    (home/"mcp-list").write_text(json.dumps([args,os.getcwd(),os.getenv("HTTPS_PROXY")]))
+    print((home/"servers").read_text())
+    sys.exit()
+print(json.dumps([args,str(home),os.getcwd(),os.getenv("HTTPS_PROXY")]),flush=True)
 if not sys.stdin.isatty():
     sys.stdout.buffer.write(sys.stdin.buffer.read())
 print("native diagnostic",file=sys.stderr)
@@ -58,6 +67,8 @@ class OneShot(unittest.TestCase):
             (aliases / tool).symlink_to(svc.LAUNCHER)
         s.start()
         s.session = s.api("POST", "login", {"password": s.password})[1]["session"]
+        s.env["XDG_CONFIG_HOME"] = str(s.root/"caller config")
+        s.env.update(FIXTURE_CALLER_HOME=s.env["HOME"], FIXTURE_CALLER_CONFIG=s.env["XDG_CONFIG_HOME"])
         self.s, self.aliases = s, aliases
 
     def test_cli_and_executable_alias_preserve_pipes_and_rotate_without_sessions(self):
@@ -279,6 +290,7 @@ class OneShot(unittest.TestCase):
         exe = [svc.LAUNCHER, "agy"]
         large = bytes(range(256)) * 8192
         for args, data, want in [
+            (["-p", "--", "--gemini_dir=literal"], b"", ["--print=--gemini_dir=literal"]),
             (["-p", "--input-format", "text"], large, ["--input-format", "text"]),
             (["--input-format=text", "--print"], b"", ["--input-format=text", "--print="]),
             (["--print="], b"explicitly empty prompt", ["--print="]),

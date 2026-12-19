@@ -5,6 +5,7 @@ use crate::{
 };
 use rustix::fs::{AtFlags, FileType, statat};
 use std::{
+    ffi::OsString,
     fs, io,
     os::fd::OwnedFd,
     os::unix::fs::{DirBuilderExt, MetadataExt},
@@ -15,6 +16,22 @@ pub mod acp;
 pub mod discovery;
 
 pub const APP_DIR: &str = "antigravity-cli";
+// The global storage flags are undocumented. Recheck docs/antigravity.md
+// against a candidate build before changing the admitted version.
+pub const VERIFIED_VERSION: &str = "1.6.1";
+
+pub fn require_version(version: &str) -> Result<()> {
+    if version != VERIFIED_VERSION {
+        return Err(Error::conflict(
+            "unsupported_build",
+            format!(
+                "CCP requires Antigravity CLI {VERIFIED_VERSION} exactly. Its undocumented storage flags must be rechecked before upgrading. Check Settings → Binary versions."
+            ),
+        ));
+    }
+    Ok(())
+}
+
 pub const GEMINI_POOL: &str = "Gemini Models";
 pub const THIRD_PARTY_POOL: &str = "Claude and GPT models";
 pub const ARGON_POOL: &str = "Gemini 4 Argon";
@@ -170,7 +187,16 @@ impl Runtime {
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         Ok(Self(path))
     }
-    pub fn configure(&self, cmd: &mut Command, profile: &Path, args: &[String]) {
+    pub async fn configure(
+        &self,
+        cmd: &mut Command,
+        profile: &Path,
+        args: &[String],
+    ) -> Result<()> {
+        // Recheck at launch even with an older daemon or a stable wrapper
+        // whose underlying CLI changed after admission.
+        let bin = Path::new(cmd.as_std().get_program());
+        crate::native::verify_agy(bin, &self.0).await?;
         for key in [
             "DBUS_SESSION_BUS_ADDRESS",
             "DBUS_STARTER_ADDRESS",
@@ -178,32 +204,37 @@ impl Runtime {
             "XDG_DATA_HOME",
             "XDG_STATE_HOME",
             "XDG_CACHE_HOME",
+            "AGY_CLI_VERSION_OVERRIDE",
             "CCP_LAUNCH_ID",
             "CCP_OBSERVE_TICKET",
         ] {
             cmd.env_remove(key);
         }
+        // The validated plan and clean_command carry the profile in HOME.
+        // Native tools should see the spawning process's home, even if unset.
+        match std::env::var_os("HOME") {
+            Some(home) => cmd.env("HOME", home),
+            None => cmd.env_remove("HOME"),
+        };
         cmd.env("XDG_RUNTIME_DIR", &self.0)
+            .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
             .env("AGY_ACP_FORCE_FILE_STORAGE", "1")
-            .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
-            .args(args);
+            .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+        let gemini = profile.join(".gemini");
         if args.first().is_some_and(|s| s == "acp") {
-            // The plan carries the profile as HOME. Restore the caller's HOME for
-            // ACP tools; the two flags select the account for native ACP itself.
-            match std::env::var_os("HOME") {
-                Some(home) => cmd.env("HOME", home),
-                None => cmd.env_remove("HOME"),
-            };
-            cmd.arg("--gemini-dir")
-                .arg(profile.join(".gemini"))
+            cmd.args(args)
+                .arg("--gemini-dir")
+                .arg(gemini)
                 .arg("--app-data-dir")
                 .arg(APP_DIR);
         } else {
-            // Only ACP accepts the storage flags. Revisit this HOME fallback for
-            // TUI/print when https://github.com/google-antigravity/antigravity-cli/issues/1784 lands.
-            // https://github.com/google-antigravity/antigravity-cli/issues/1815 proposes a shared
-            // environment for AgY and its tools, not a separate HOME for spawned commands.
-            cmd.env("HOME", profile).env_remove("XDG_CONFIG_HOME");
+            // AgY 1.6.1 accepts these undocumented global flags only with
+            // underscores. They must precede subcommands such as models.
+            let mut root = OsString::from("--gemini_dir=");
+            root.push(gemini);
+            cmd.arg(root)
+                .arg(format!("--app_data_dir={APP_DIR}"))
+                .args(args);
         }
         let parent = std::process::id();
         unsafe {
@@ -219,6 +250,7 @@ impl Runtime {
             });
         }
         cmd.kill_on_drop(true);
+        Ok(())
     }
 }
 impl Drop for Runtime {

@@ -206,7 +206,9 @@ async fn versions(State(s): State<Shared>, method: Method) -> Json<Value> {
         s.agy.resolve(&s.state_dir, force),
     );
     let report = |b: Build| json!({"version":b.version,"supported":b.supported});
-    Json(json!({"claude":report(claude),"codex":report(codex),"agy":report(agy)}))
+    let mut agy = report(agy);
+    agy["required_version"] = ccpd::agy::VERIFIED_VERSION.into();
+    Json(json!({"claude":report(claude),"codex":report(codex),"agy":agy}))
 }
 pub async fn accounts(State(s): State<Shared>, Query(q): Query<Filter>) -> Result<Json<Value>> {
     let build = s.build(tool(&q.tool)?).await;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline stand-in for the pinned Antigravity subprocess. Never uses credentials."""
+"""Offline stand-in for the native Antigravity subprocess. Never uses credentials."""
 import json
 import os
 from pathlib import Path
@@ -7,23 +7,26 @@ import sys
 
 args = sys.argv[1:]
 if args == ["--version"]:
-    print("1.5.14")
+    print("1.6.1")
     sys.exit()
 if args[:1] == ["acp"]:
     assert args[-4] == "--gemini-dir" and args[-2:] == ["--app-data-dir", "antigravity-cli"], args
     gemini = Path(args[-3])
-    assert gemini.is_absolute() and gemini.name == ".gemini"
-    home = gemini.parent
 else:
-    assert "--gemini-dir" not in args and "--app-data-dir" not in args, args
-    home = Path(os.environ["HOME"])
-    assert "XDG_CONFIG_HOME" not in os.environ
+    assert args[0].startswith("--gemini_dir=") and args[1] == "--app_data_dir=antigravity-cli", args
+    gemini = Path(args[0].removeprefix("--gemini_dir="))
+    args = args[2:]
+    assert args[:1] != ["acp"], args
+assert gemini.is_absolute() and gemini.name == ".gemini"
+home = gemini.parent
+assert os.getenv("HOME") != str(home)
 rt = Path(os.environ["XDG_RUNTIME_DIR"])
 assert rt.is_dir() and rt.stat().st_mode & 0o077 == 0 and not (rt / "bus").exists()
 assert "DBUS_SESSION_BUS_ADDRESS" not in os.environ
 assert os.environ["AGY_ACP_FORCE_FILE_STORAGE"] == "1"
 assert os.environ["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1"
-assert home.is_absolute()
+assert os.environ["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+assert "AGY_CLI_VERSION_OVERRIDE" not in os.environ
 obs = {"proxy": [os.getenv(k) for k in ("HTTP_PROXY","HTTPS_PROXY","http_proxy","https_proxy")],
        "runtime": str(rt), "home": os.getenv("HOME"), "xdg_config_home": os.getenv("XDG_CONFIG_HOME"),
        "cwd": os.getcwd()}
@@ -115,7 +118,7 @@ for line in sys.stdin:
         continue
     params = r.get("params", {})
     if r["method"] == "initialize":
-        result = {"protocolVersion": 1, "agentInfo":{"name":"fixture","version":"1.5.14"},
+        result = {"protocolVersion": 1, "agentInfo":{"name":"fixture","version":"1.6.1"},
                   "agentCapabilities":{"loadSession":True,"sessionCapabilities":{"resume":{},"list":{},"close":{}},
                   "promptCapabilities":{"image":True,"embeddedContext":True}}, "authMethods": [{"id": "terminal-login"}]}
         if (home/"incompatible-acp").exists():

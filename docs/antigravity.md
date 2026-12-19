@@ -1,8 +1,15 @@
 # Antigravity on Linux
 
-This adapter uses the installed native `agy` CLI. Version 1.5.14 was the original test baseline, not an admission requirement. The router launches it on the execution machine; it does not run a replacement inference service, copy tokens, or implement Google's OAuth exchange.
+**CCP requires the native AgY CLI to report exactly `1.6.1`.** The global `--gemini_dir` and `--app_data_dir` options are undocumented. They select the account's settings, Google login and conversation store while keeping the caller's `HOME`. A change in how AgY parses these options could send a request to the wrong account. The version requirement covers all managed AgY commands, including ACP and background workers.
 
-On Linux 1.5.16, offline tests with disposable signed-out profiles also confirmed the TUI, print, and ACP initialization paths. Managed `agy models` reached the native sign-in check; that test does not verify a signed-in catalog.
+The daemon checks the installed binary at startup and detects executable replacements. CCP also runs a local `--version` check before each managed AgY process starts, including when a wrapper stays in place. A failed check or different version blocks the command. CCP sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for managed launches and removes `AGY_CLI_VERSION_OVERRIDE`. It does not contact a release service to decide whether to launch. **Settings → Binary versions** shows the installed version and the requirement on a mismatch. Use **Refresh** after changing a package behind a wrapper.
+
+## Verifying an AgY upgrade
+
+1. Read [Google's CLI changelog](https://antigravity.google/docs/changelog?tab=cli). Keep the candidate separate from the installed binary. Run the candidate by absolute path with `--version`, `--help`, `acp --help` and `models --help`. A provider-named symlink may point to CCP. Help alone cannot verify the global options.
+2. Use an offline Linux namespace without a desktop bus, a disposable caller home and two private profiles. Verify the [storage arguments](#credentials-and-keyrings) by tracing file paths for the TUI, exact resume, print, models, quota, ACP login and browsing. Confirm that Google token lookups, settings and saved conversations stay in the chosen profile while tools see the caller's home. Never use live credentials or inspect token or transcript contents.
+3. In a test checkout, update `agy::VERIFIED_VERSION` and the fixture versions for the candidate. Run the [repository checks](../AGENTS.md#verification), setting `CCP_TEST_AGY` to its absolute path. Confirm that an exact resume still uses the saved owner while another account is next to rotate. Check refusal of adjacent versions and failure without an unscoped retry.
+4. Record the version, commands and limits of the evidence here. Only ship the new pin after rechecking storage behavior. Install matching `ccp` and `ccpd` builds and restart the daemon. Refreshing the version display alone cannot change the pin.
 
 ## Set up a profile
 
@@ -22,7 +29,7 @@ The bridge correlates successful `session/new` responses by request ID and recor
 
 ## Native terminal UI
 
-For the native terminal UI, run `ccp agy` in the workspace. It inherits the terminal and uses the selected profile's private HOME, bus-less runtime and proxy. The startup log records the profile, not an ID for a new chat.
+For the native terminal UI, run `ccp agy` in the workspace. It inherits the terminal, `HOME` and `XDG_CONFIG_HOME`. CCP supplies the selected profile's storage flags and proxy. Each launch gets a private runtime without a desktop bus. The startup log records the profile, not an ID for a new chat.
 
 Independently of the installed CLI version, ccpd watches each registered profile's `.gemini/antigravity-cli/conversations` directory. **Sessions** records a unique owner when a nonempty, user-owned regular file named `<uuid>.db` or `<uuid>.pb` appears. The UUID must be lowercase and hyphenated. Both extensions count once. The watcher checks metadata only, including disabled profiles for conflicts; it does not open transcripts or follow symlinks. It reconciles existing files at startup and periodically, and picks up newly registered profiles and directories created later. A file removed before ccpd can verify it may never be recorded.
 
@@ -30,7 +37,7 @@ Independently of the installed CLI version, ccpd watches each registered profile
 
 If the same profile also reports that UUID through ACP, Sessions offers both resume commands, each with its own workspace.
 
-AgY [1.5.16 added](https://antigravity.google/docs/changelog?tab=cli) `agy --resume <uuid>` and `agy -r <uuid>` as aliases for `--conversation`. The launcher supports all three for interactive resumes, including with `-i 'follow-up'`. Use `--conversation` on older native builds. An exact UUID is required: `-c` / `--continue` means "most recent" within one native account, not across the router's accounts. Combining print with a resume selector is not supported by CCP.
+AgY [1.5.16 added](https://antigravity.google/docs/changelog?tab=cli) `agy --resume <uuid>` and `agy -r <uuid>` as aliases for `--conversation`. The launcher supports all three for interactive resumes, including with `-i 'follow-up'`. An exact UUID is required: `-c` / `--continue` means "most recent" within one native account, not across the router's accounts. Combining print with a resume selector is not supported by CCP.
 
 New and resumed terminal sessions accept local options before or after `--conversation`, for example `ccp agy --conversation=<uuid> --sandbox --mode plan`. Pass `--model`, `--effort`, `--mode`, `--agent`, `--add-dir` (repeatable), or `-i`/`--prompt-interactive` with one value per occurrence. Use `-i 'your prompt'` rather than a bare positional argument. The switches `--sandbox` and `--dangerously-skip-permissions` also accept `=true` or `=false`. Enabling the latter tells native AgY to auto-approve tool permissions. Account, storage and remote overrides are not terminal routing options.
 
@@ -46,16 +53,22 @@ On 1.5.14, `--conversation` [resumes an existing conversation](https://antigravi
 
 Tested 2026-11-22 with Google's [Linux x86-64 1.5.14 archive](https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.14-5302690847260672/linux-x64/cli_linux_x64.tar.gz); archive SHA-512: `83311d3f354567612dc16c1ae2ea9b503d6f6833aa4e138d39aa229da3f3bb99b0e4d7cca0bce4796b0060d6a51d8113eb7449ed5dc0e7900bf217107ea5bff9`.
 
-On Linux 1.5.17, `agy acp` accepts the two storage flags; terminal chats, print, models and quota do not. CCP does not mount or switch any directories. The rule is the same for every client:
+All managed AgY commands preserve the spawning process's `HOME` and `XDG_CONFIG_HOME`, including when unset. Terminal commands and login inherit these variables from the launcher. Background catalog, quota and browse workers inherit them from the daemon. Git can find the usual `~/.gitconfig`. CCP leaves caches and other files in older profiles untouched.
 
-- **ACP, including login and list workers:** pass `--gemini-dir <profile>/.gemini --app-data-dir antigravity-cli`. The first selects the root, including shared native settings under its `config/`; the second is a **relative name** for this app's token, settings, logs and conversations. Tools inherit `HOME` and `XDG_CONFIG_HOME` unchanged from the launcher for chats/login, or from the daemon for browse workers.
-- **Terminal UI, exact terminal resume, print, models and quota:** set `HOME=<profile>` on the native child. These commands find the same native state under `$HOME/.gemini`. Passing the ACP flags on a bare 1.5.17 chat is a native argument error.
+CCP supplies the selected profile's absolute Gemini directory and a relative app directory. The spelling and position depend on the native command.
 
-ACP's **plugin credentials** are separate from the Google login. On Linux 1.5.17 the plugin secret file is `$XDG_CONFIG_HOME/antigravity/plugin-secrets.json` (normally `~/.config/antigravity/plugin-secrets.json` when unset). Profiles using the same caller config directory can share that file. CCP does not copy or merge previously saved plugin secrets; a plugin configured under the old profile-local path may ask you to sign in again.
+| Native operation | Storage arguments supplied by CCP |
+| --- | --- |
+| ACP, including login and browse workers | Append `--gemini-dir <profile>/.gemini --app-data-dir antigravity-cli` after the ACP arguments. |
+| Terminal UI, exact terminal resume, print, models and quota | Prepend `--gemini_dir=<profile>/.gemini --app_data_dir=antigravity-cli` before any other arguments. |
 
-This selects AgY's storage; it is not a filesystem sandbox. A shell or Git process started by ACP sees the ordinary `~` and can find `~/.gitconfig`. A helper that opens `~/.gemini` directly sees the caller's tree, not the ACP flags. The account's Google login file is:
+The global options are **undocumented** on Linux 1.6.1. Only `acp --help` lists both spellings. Neither root help nor `models --help` lists them. For example, CCP runs `agy --gemini_dir=/absolute/profile/.gemini --app_data_dir=antigravity-cli models`. The root parser rejects hyphenated spellings and `models` rejects these options after the subcommand. CCP refuses caller-supplied storage overrides. If a native build rejects the options, CCP does not retry against the caller's account.
 
-    <profile>/.gemini/antigravity-cli/antigravity-oauth-token
+Google login and history remain under the profile. The login file is `<profile>/.gemini/antigravity-cli/antigravity-oauth-token`. The flags do not isolate the filesystem. A helper opening `~/.gemini` directly sees the caller's tree. Profiles can share **plugin credentials** in `$XDG_CONFIG_HOME/antigravity/plugin-secrets.json` (normally `~/.config/antigravity/plugin-secrets.json`). CCP does not copy or merge old plugin secrets. A plugin previously configured under a profile's private home may ask you to sign in again.
+
+**Native storage verification (Linux x86-64, 2026-12-19).** In offline signed-out tests of [Google's 1.6.1 build](https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-x64/cli_linux_x64.tar.gz), file traces showed settings, Google token lookups, conversation storage and logs under the selected profile for the bare TUI, exact resume, print, `-p /usage`, `models` and `usage --json`. The TUI still checked the caller's `~/.gemini/extensions`. A disposable helper's Git configuration write followed `HOME`.
+
+In a two-profile CCP run, file-open events confirmed that `ccp agy --resume <uuid>` opened the owner's dummy file and the next `ccp agy -p /clear` used the other profile. Both `ccp agy models` and `ccp usage <id>` opened only the selected profile's dummy login file. The direct offline print prompt and `-p /usage` probes timed out after the token lookup. These tests did not verify authenticated restore, token renewal or a successful quota response.
 
 Separate data roots alone do **not** isolate Google accounts when a Linux Secret Service is visible. In an offline 1.5.14 experiment with a real, unlocked disposable GNOME Keyring:
 
@@ -79,11 +92,11 @@ In separate offline tests, setting `ANTIGRAVITY_GEMINI_DIR` and `ANTIGRAVITY_APP
 
 Dashboard and Accounts show the remaining percentage and local reset time for each supported model-pool window inline. An absent reset is unknown, not exhausted. Disabled, unknown, and amount-only buckets are omitted. The daemon refreshes enabled profiles after 24 hours without a successful quota read, even with the panel closed. Opening either page checks for stale data after two minutes instead. **Refresh quota** checks one profile, even if disabled. Both pages share the last successful snapshot; a failed refresh marks it stale and backs off before retry. A profile edit or login change hides the old snapshot. Quota-based new launches refresh stale readings when choosing between accounts. A single enabled, present account launches without a quota check. They rank only the selected model pool (Gemini Models by default, including ACP), never a sum across pools; exact resumes do not wait. To see the native human-readable report, run `ccp usage <id>`.
 
-The panel runs `agy --output-format json --settings '{"disableSlashCommands":false}' -p /usage`. The terminal runs the same command without `--output-format json`. The session-only [slash-command setting](https://antigravity.google/docs/settings#cli-settings) enables the built-in even when disabled in saved settings. Neither path edits those settings, replaces the status line, sends an ACP prompt, or retries using a model. The commands use the selected profile's private HOME, bus-less runtime and proxy. A missing local login file prevents the lookup; cc-profile checks metadata, not credentials.
+After the global storage flags, the panel passes `--output-format json --settings '{"disableSlashCommands":false}' -p /usage`. The terminal runs the same command without `--output-format json`. The session-only [slash-command setting](https://antigravity.google/docs/settings#cli-settings) enables the built-in even when disabled in saved settings. Neither path edits those settings, replaces the status line, sends an ACP prompt, or retries using a model. Both commands use the profile's proxy and a private runtime without a desktop bus. A missing local login file prevents the lookup; cc-profile checks metadata, not credentials.
 
 Google's [pinned release notes](https://github.com/google-antigravity/antigravity-cli/blob/b9f5bf40b9e9e66f417f7bc6e8c0b22a079bc51a/CHANGELOG.md#L1061) document text and JSON output. The observed [native result](https://github.com/oddessentials/agent-guild/issues/320) and an [independent fixture](https://github.com/depollsoft/MonkeySSH/blob/6c4a1c76e7076277d6a44b4b662584620b8d8b33/test/scripts/agent_usage_probe_test.cjs#L692-L717) show model groups and buckets. The panel accepts only a successful zero-turn `usage` result, within two minutes and 64 KiB of stdout. It caches only normalized model-pool windows, never raw native output or login prompts, and discards results if the profile or login changed during the check. Unlike [CLIProxyAPI's quota collector](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/blob/aef56a47e42254602d1e59b62dccd7df9ec8680c/src/features/quota/providers/antigravity/data.ts#L120), ccp does not need to hold Google OAuth credentials or call an internal provider endpoint.
 
-The custom profile proxy is supplied in both uppercase and lowercase forms of `HTTP_PROXY` and `HTTPS_PROXY` for login, TUI, ACP, and native usage. We tested the following operations on the pinned Linux binary with the real launcher and daemon in a network namespace with only loopback. Local HTTP proxies recorded each CONNECT destination and returned 502 without forwarding traffic.
+The custom profile proxy is supplied in both uppercase and lowercase forms of `HTTP_PROXY` and `HTTPS_PROXY` for login, TUI, ACP, and native usage. We tested the following operations on the Linux 1.5.14 binary with the real launcher and daemon in a network namespace with only loopback. Local HTTP proxies recorded each CONNECT destination and returned 502 without forwarding traffic.
 
 | Native operation | Traffic observed at the proxy |
 | --- | --- |

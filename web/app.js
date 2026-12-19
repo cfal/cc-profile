@@ -449,6 +449,9 @@ function binaryVersions() {
       const data = force ? await api("versions", "POST", {}) : await api("versions");
       list.replaceChildren(...Object.entries(names).flatMap(([tool, label]) => {
         const b = data[tool];
+        if (b?.required_version && !b.supported) {
+          return datum(label, code(`${b.version || "Unavailable"} (requires ${b.required_version})`));
+        }
         return datum(label, b?.version ? code(b.version + (b.supported ? "" : " (unrecognized)")) : text("Unavailable"));
       }));
       status.textContent = "";

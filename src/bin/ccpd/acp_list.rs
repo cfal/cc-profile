@@ -34,6 +34,7 @@ pub struct Query {
 
 pub async fn check(State(s): State<Shared>, Json(path): Json<PathBuf>) -> Result<Json<String>> {
     let build = s.build("agy").await;
+    agy::require_version(&build.version)?;
     validate_binary(&build, Some(&path))?;
     Ok(Json(build.version))
 }
@@ -202,7 +203,8 @@ async fn read_profile(binary: &Path, c: &Config, catalog: &mut Catalog) -> Resul
         &mut cmd,
         &c.home,
         &["acp".into(), "--stdio".into(), "--disable-telemetry".into()],
-    );
+    )
+    .await?;
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let mut writer = child.stdin.take().unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());

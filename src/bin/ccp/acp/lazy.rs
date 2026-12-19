@@ -28,6 +28,7 @@ pub(crate) async fn run(req: Request) -> Result<ExitCode> {
         deadline(),
     )
     .await?;
+    agy::require_version(&version)?;
     let mut rx = incoming()?;
     let out = Out::new(tokio::io::stdout());
     let mut init: Option<Value> = None;

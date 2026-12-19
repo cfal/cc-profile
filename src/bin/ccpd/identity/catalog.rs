@@ -54,9 +54,8 @@ fn catalog(stdout: &[u8]) -> bool {
 pub(super) async fn check(c: &Config, build: &Build) -> Result<&'static str> {
     let rt = agy::Runtime::new()?;
     let mut cmd = clean_command(&build.bin, &c.home, Some(c));
-    rt.configure(&mut cmd, &c.home, &["models".into()]);
+    rt.configure(&mut cmd, &c.home, &["models".into()]).await?;
     let mut job = Job(cmd
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .env("NO_COLOR", "1")
         .env("BROWSER", "/bin/false")
         .process_group(0)

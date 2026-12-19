@@ -238,6 +238,11 @@ fn choose(
     if !req.override_names.is_empty() {
         return Ok(Selection::Refuse(None, override_error(req)));
     }
+    if req.tool == "agy"
+        && let Err(e) = crate::agy::require_version(&build.version)
+    {
+        return Ok(Selection::Refuse(None, e));
+    }
     if let Err(e) = validate_binary(build, req.binary.as_deref()) {
         return Ok(Selection::Refuse(None, e));
     }

@@ -128,7 +128,10 @@ fn agy_tui_resume_replay_rechecks_the_saved_conversation_with_native_options() {
     use std::os::unix::fs::DirBuilderExt;
 
     let f = Fixture::new();
-    let b = build();
+    let b = Build {
+        version: ccpd::agy::VERIFIED_VERSION.into(),
+        ..build()
+    };
     let home = f.root.join("agy-owner");
     let dir = home.join(".gemini/antigravity-cli/conversations");
     std::fs::DirBuilder::new()

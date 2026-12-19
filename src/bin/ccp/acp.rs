@@ -384,7 +384,7 @@ pub(super) async fn run(
     for k in &plan.env_unset {
         cmd.env_remove(k);
     }
-    rt.configure(&mut cmd, home, &args);
+    rt.configure(&mut cmd, home, &args).await?;
     if bridge {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
     }

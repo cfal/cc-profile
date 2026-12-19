@@ -115,7 +115,8 @@ pub(super) async fn fetch(c: &Config, build: &Build) -> Result<Value> {
     }
     let rt = agy::Runtime::new()?;
     let mut cmd = clean_command(&build.bin, &c.home, Some(c));
-    rt.configure(&mut cmd, &c.home, &agy::usage_args(true));
+    rt.configure(&mut cmd, &c.home, &agy::usage_args(true))
+        .await?;
     let mut child = cmd
         .env("NO_COLOR", "1")
         .env("BROWSER", "/bin/false")

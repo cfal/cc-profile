@@ -35,27 +35,35 @@ class NativeACP(unittest.TestCase):
         s.env["DBUS_SESSION_BUS_ADDRESS"]="unix:path=/run/not-a-real-desktop-bus"
         self.service, self.profile = s, c
 
+    def assert_profile_storage(self, profile):
+        app = Path(profile["home"])/".gemini/antigravity-cli"
+        self.assertTrue((app/"conversations").is_dir())
+        self.assertTrue((app/"conversation_summaries.db").is_file())
+        self.assertFalse((self.service.root/".gemini").exists())
+
     def test_upstream_storage_flags_by_command(self):
         s = self.service
-        # An upstream flag change is a reason to revisit Runtime::configure,
-        # not a reason to block launches on a new version number.
+        report = s.api("GET", "versions")[1]["agy"]
+        self.assertEqual(report, {"version":"1.6.1", "required_version":"1.6.1", "supported":True})
+        # Global underscore flags are undocumented. Recheck their behavior on
+        # disposable profiles before admitting a new native version.
         for command in ([], ["models"], ["acp"]):
             with self.subTest(command=command):
                 p = subprocess.run([s.root/"bin/agy", *command, "--help"], env=s.env, cwd=s.root,
                                    capture_output=True, text=True, timeout=8)
                 self.assertEqual(p.returncode, 0, p.stderr)
                 help_text = p.stdout + p.stderr
-                for flag in ("--gemini-dir", "--app-data-dir"):
+                for flag in ("--gemini-dir", "--app-data-dir", "--gemini_dir", "--app_data_dir"):
                     self.assertEqual(flag in help_text, command == ["acp"], flag)
 
     def test_native_terminal_resume_aliases_select_saved_file_owner(self):
         s = self.service
         help_result = subprocess.run([s.root/"bin/agy","--help"], cwd=s.root, env=s.env,
                                      capture_output=True, text=True, check=True, timeout=8)
-        if "--resume" not in help_result.stdout + help_result.stderr:
-            self.skipTest("native CLI does not advertise the 1.5.16 resume aliases")
+        self.assertIn("--resume", help_result.stdout + help_result.stderr)
         _, owner, _ = s.api("POST","accounts",{"tool":"agy","label":"owner","create":True})
         s.api("PATCH", f"accounts/{owner['id']}", {"revision":owner["revision"],"enabled":True})
+        s.api("PUT", "settings", {"routing_mode":"round_robin"})
         home = Path(owner["home"])
         conversations = home/".gemini/antigravity-cli/conversations"
         for d in (conversations.parents[1], conversations.parent, conversations):
@@ -69,21 +77,28 @@ class NativeACP(unittest.TestCase):
                                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                    start_new_session=True, timeout=8)
                 self.assertIn(f'conversation "{sid}" not found', p.stderr)
+                self.assert_profile_storage(owner)
                 row = s.api("GET","startups?tool=agy")[1]["items"][0]
                 self.assertEqual((row["reason"],row["config_id"],row["native_id"]), ("sticky",owner["id"],sid))
         self.assertFalse((Path(self.profile["home"])/".gemini/antigravity-cli/log").exists())
+        # The other account is still next after all three exact resumes.
+        s.cli("agy", "-p", "/clear")
+        self.assertEqual(s.api("GET","startups?tool=agy")[1]["items"][0]["config_id"], self.profile["id"])
+        self.assert_profile_storage(self.profile)
 
     def test_models_reaches_signed_out_native_cli(self):
         s, c = self.service, self.profile
         endpoint = f"accounts/{c['id']}/identity"
         self.assertEqual(s.api("GET", endpoint)[:2], (200, {"state":"no_saved_login","email":None}))
         self.assertEqual(s.api("POST", endpoint, {})[:2], (200, {"state":"sign_in_required","email":None}))
+        self.assert_profile_storage(c)
         self.assertEqual(s.api("GET", "startups")[1]["items"], [])
         self.assertEqual(s.api("PUT", "current/agy", {"config_id":c["id"]})[0], 200)
         p = s.cli("agy", "models")
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("sign in", (p.stderr + p.stdout).lower())
         self.assertNotIn("ccp:", p.stderr)
+        self.assert_profile_storage(c)
 
     @unittest.skipUnless(shutil.which("hty"), "hty required for the native terminal UI")
     def test_bare_launch_opens_native_tui_without_creating_a_session(self):
@@ -97,11 +112,14 @@ class NativeACP(unittest.TestCase):
         alias.parent.mkdir()
         alias.symlink_to(svc.LAUNCHER)
         s.env["PATH"] = str(alias.parent) + ":" + s.env["PATH"]
-        p = hty("run", "--name", name, "--snapshot", "--wait-until-text", "Google OAuth", "--timeout", "10000",
+        # Native 1.6.1 labels the Google sign-in choice "Continue with Google".
+        sign_in = "Google OAuth|Continue with Google"
+        p = hty("run", "--name", name, "--snapshot", "--wait-until-regex", sign_in, "--timeout", "10000",
                 "--", "env", "-i", "-C", str(s.root), "TERM=xterm-256color",
                 *(f"{k}={v}" for k,v in s.env.items()), os.getenv("CCP_TEST_AGY_ALIAS", str(alias)))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn("Google OAuth", p.stdout)
+        self.assertRegex(p.stdout, sign_in)
+        self.assert_profile_storage(self.profile)
         row, = s.api("GET","startups?tool=agy")[1]["items"]
         self.assertEqual((row["intent"], row["config_id"], row["native_id"]), ("tui", self.profile["id"], None))
         self.assertEqual(s.api("GET","sessions?tool=agy")[1]["items"], [])
@@ -121,6 +139,7 @@ class NativeACP(unittest.TestCase):
             self.assertEqual((result["status"], result["num_turns"]), ("ERROR", 0))
             self.assertIn(error, result["error"])
         rows = s.api("GET", "startups?tool=agy")[1]["items"]
+        self.assert_profile_storage(self.profile)
         self.assertEqual([(r["intent"], r["native_id"]) for r in rows], [("print", None)] * 3)
         self.assertEqual(s.api("GET", "sessions?tool=agy")[1]["items"], [])
 

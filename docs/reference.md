@@ -4,7 +4,7 @@ For installation and your first chat, start with the [quickstart](../README.md#q
 
 ## Native executables
 
-The adapters were originally tested with **Claude Code 2.1.329**, **Codex CLI 0.171.0**, and **Antigravity CLI 1.5.14**. These are test baselines, not required versions. CCP uses the installed CLI and validates the actual protocol replies for managed features.
+**Antigravity CLI must report exactly `1.6.1`.** CCP relies on undocumented global storage flags. Other versions are refused until [the upgrade checks](antigravity.md#verifying-an-agy-upgrade) pass and CCP is updated. Claude Code 2.1.329 and Codex CLI 0.171.0 remain test baselines. Neither requires an exact version.
 
 If upgrading from the Python tool, run `uv tool uninstall cc-profile` before the Cargo install so the old entry points do not shadow the binaries.
 
@@ -93,11 +93,11 @@ Codex quota can be displayed without being used for routing. The router ranks a 
 
 ### Antigravity
 
-Run `ccp agy` to open the native terminal UI in the current workspace with the selected profile's private HOME, filesystem login environment, and proxy. **Sessions** discovers saved AgY conversation files in registered profiles and offers `ccp agy --conversation=<uuid>`. File discovery does not identify which launch created a conversation or its workspace: a new TUI startup still has no verified ID. Run the copied command from the intended workspace. Every terminal resume rechecks the file and refuses missing, conflicting or disabled owners without rotating. Native AgY validates the contents; ccp never reads transcripts.
+Run `ccp agy` to open the native terminal UI in the current workspace with the selected profile's `.gemini` directory and proxy. **Sessions** discovers saved AgY conversation files in registered profiles and offers `ccp agy --conversation=<uuid>`. File discovery does not identify which launch created a conversation or its workspace: a new TUI startup still has no verified ID. Run the copied command from the intended workspace. Every terminal resume rechecks the file and refuses missing, conflicting or disabled owners without rotating. Native AgY validates the contents; ccp never reads transcripts.
 
-On AgY 1.5.16+, `ccp agy --resume <uuid>` and `ccp agy -r <uuid>` are equivalent to `--conversation`. CCP does not guess which account to use for `--continue`.
+AgY accepts `ccp agy --resume <uuid>` and `ccp agy -r <uuid>` as aliases for `--conversation`. CCP does not guess which account to use for `--continue`.
 
-Use `ccp login <profile-id>` for native Google sign-in, then configure the harness to launch `ccp agy acp`. ACP (including login) preserves the caller's `HOME` and `XDG_CONFIG_HOME` for tools. CCP supplies the selected profile's native storage flags for Google login and history; the separate plugin secret file can be shared. Plain terminal chats, print, models and quota do not accept those flags on 1.5.17, so CCP sets their `HOME` to the account directory and unsets `XDG_CONFIG_HOME`. Both paths use file credentials, not the desktop keyring. See [Antigravity setup and verification limits](antigravity.md).
+Use `ccp login <profile-id>` for native Google sign-in, then configure the harness to launch `ccp agy acp`. All AgY launches preserve the spawning process's `HOME` and `XDG_CONFIG_HOME` for tools. CCP selects the profile's Google login and history with ACP options or, for terminal chats, print, models and quota, the global `--gemini_dir` and `--app_data_dir` flags verified on Linux 1.6.1. A private runtime keeps the desktop keyring out of these launches. Profiles using the same config directory can share plugin credentials. See [Antigravity setup and verification limits](antigravity.md).
 
 ### Codex launches
 

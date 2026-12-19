@@ -82,24 +82,38 @@ class Antigravity(unittest.TestCase):
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
             sock.settimeout(3)
             sock.connect(str(self.s.root/"run/cc-profile/ccpd.sock"))
-            with closing(http.client.HTTPConnection("localhost")) as conn:
-                conn.sock=sock
-                conn.request("POST",path,json.dumps(body),{"Content-Type":"application/json"})
-                return conn.getresponse().status
+            # Legacy ACP routes can reply 426 as soon as headers arrive.
+            # Send these small requests together so a second write cannot race the reply.
+            data = json.dumps(body).encode()
+            headers = (f"POST {path} HTTP/1.1\r\nHost: localhost\r\n"
+                       f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n")
+            sock.sendall(headers.encode() + data)
+            with http.client.HTTPResponse(sock) as response:
+                response.begin()
+                return response.status
 
-    def test_acp_preserves_spawning_process_xdg_config_home(self):
+    def test_storage_flags_preserve_spawning_process_home_and_config(self):
         c = self.profile("work")
         home = Path(c["home"])
-        for xdg in (None, "", str(self.s.root/"caller config")):
-            with self.subTest(xdg=xdg):
-                if xdg is None:
-                    self.s.env.pop("XDG_CONFIG_HOME", None)
+        self.s.api("PUT", "current/agy", {"config_id":c["id"]})
+        caller = str(self.s.root/"caller home")
+        Path(caller).mkdir()
+        for user_home, xdg in [(None, None), ("", ""), (caller, str(self.s.root/"caller config"))]:
+            for key, value in [("HOME", user_home), ("XDG_CONFIG_HOME", xdg)]:
+                if value is None:
+                    self.s.env.pop(key, None)
                 else:
-                    self.s.env["XDG_CONFIG_HOME"] = xdg
-                self.assertEqual(self.s.cli("login",str(c["id"])).returncode,0)
-                seen = json.loads((home/"last-acp-run").read_text())
-                self.assertEqual((seen["home"], seen["xdg_config_home"]), (self.s.env["HOME"], xdg))
+                    self.s.env[key] = value
+            for args in [("login", str(c["id"])), ("agy",), ("agy", "models"), ("usage", str(c["id"]))]:
+                with self.subTest(args=args, home=user_home, xdg=xdg):
+                    (home/"last-run").unlink(missing_ok=True)
+                    p = self.s.cli(*args)
+                    self.assertEqual(p.returncode, 0, p.stderr)
+                    seen = json.loads((home/"last-run").read_text())
+                    self.assertEqual((seen["home"], seen["xdg_config_home"]), (user_home, xdg))
+        self.assertFalse((Path(caller)/".gemini").exists())
         self.s.stop()
+        self.s.env["HOME"] = str(self.s.root)
         daemon_config = str(self.s.root/"daemon config")
         self.s.env["XDG_CONFIG_HOME"] = daemon_config
         self.s.start()
@@ -107,6 +121,26 @@ class Antigravity(unittest.TestCase):
         listed, = self.bridge([], (1, "session/list", {}))
         self.assertEqual(listed["result"]["sessions"], [])
         self.assertEqual(json.loads((home/"last-acp-run").read_text())["xdg_config_home"], daemon_config)
+
+    def test_rejected_global_flags_never_retry_unscoped(self):
+        c = self.profile("work")
+        self.s.api("PUT", "current/agy", {"config_id":c["id"]})
+        binary = self.s.root/"bin/agy"
+        binary.write_text("""#!/usr/bin/env python3
+import json, pathlib, sys
+if sys.argv[1:] == ["--version"]:
+    print("1.6.1")
+    sys.exit()
+with pathlib.Path("attempts").open("a") as out:
+    print(json.dumps(sys.argv[1:]), file=out)
+sys.exit("flags provided but not defined: -gemini_dir")
+""")
+        p = self.s.cli("agy", "models")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("not defined: -gemini_dir", p.stderr)
+        attempts = (self.s.root/"attempts").read_text().splitlines()
+        self.assertEqual([json.loads(line) for line in attempts], [[
+            f"--gemini_dir={c['home']}/.gemini", "--app_data_dir=antigravity-cli", "models"]])
 
     def test_disabled_named_login_status_and_native_usage(self):
         c = self.profile("work", enable=False)
@@ -132,7 +166,7 @@ class Antigravity(unittest.TestCase):
         self.assertEqual((home/"usage-calls").read_text().splitlines(),
                          [json.dumps(["--settings",'{"disableSlashCommands":false}',"-p","/usage"])])
         obs=json.loads((home/"last-run").read_text())
-        self.assertEqual(obs["home"], str(home))
+        self.assertEqual((obs["home"], obs["xdg_config_home"]), (self.s.env["HOME"], self.s.env["XDG_CONFIG_HOME"]))
         self.assertEqual(obs["proxy"],["https://proxy.invalid:8443/"]*4)
         self.assertFalse(Path(obs["runtime"]).exists())
         self.assertFalse(self.s.api("GET","sessions?tool=agy")[1]["items"])
@@ -150,7 +184,7 @@ class Antigravity(unittest.TestCase):
             else:
                 self.assertEqual(result.stdout.strip(), "fixture Antigravity TUI")
             obs = json.loads((Path(owner["home"]) / "last-run").read_text())
-            self.assertEqual((obs["home"], obs["cwd"]), (owner["home"], str(self.s.root)))
+            self.assertEqual((obs["home"], obs["cwd"]), (self.s.env["HOME"], str(self.s.root)))
             self.assertEqual(obs["proxy"], ["https://proxy.invalid:8443/"] * 4)
             self.assertFalse(Path(obs["runtime"]).exists())
             row = self.s.api("GET","startups?tool=agy")[1]["items"][0]
@@ -264,7 +298,8 @@ class Antigravity(unittest.TestCase):
             home = Path(c["home"])
             self.assertEqual(len((home/"models-calls").read_text().splitlines()), 1)
             obs = json.loads((home/"last-run").read_text())
-            self.assertEqual((obs["home"],obs["cwd"],obs["proxy"]), (str(home),str(home),["https://proxy.invalid:8443/"]*4))
+            self.assertEqual((obs["home"],obs["xdg_config_home"]), (str(self.s.root),None))
+            self.assertEqual((obs["cwd"],obs["proxy"]), (str(home),["https://proxy.invalid:8443/"]*4))
             self.assertFalse(Path(obs["runtime"]).exists())
 
     def test_catalog_identity_does_not_publish_malformed_or_unbounded_output(self):
@@ -332,7 +367,7 @@ class Antigravity(unittest.TestCase):
                     time.sleep(.02)
                 binary = self.s.root/"bin/agy"
                 replacement = binary.with_suffix(".new")
-                replacement.write_text(binary.read_text().replace('print("1.5.14")','print("not AgY")'))
+                replacement.write_text(binary.read_text().replace('print("1.6.1")','print("not AgY")'))
                 replacement.chmod(0o700)
                 replacement.replace(binary)
             finally:
@@ -412,6 +447,8 @@ class Antigravity(unittest.TestCase):
                 result = run(*args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), {"args":args, "home":b["home"]})
+                seen = json.loads((Path(b["home"])/"last-run").read_text())
+                self.assertEqual((seen["home"], seen["xdg_config_home"]), (self.s.env["HOME"], self.s.env["XDG_CONFIG_HOME"]))
                 row = self.s.api("GET","startups?tool=agy")[1]["items"][0]
                 self.assertEqual((row["config_id"],row["intent"],row["reason"],row["native_id"]),
                                  (b["id"],"tui_resume","sticky",uid))
@@ -549,12 +586,55 @@ class Antigravity(unittest.TestCase):
         self.assertIn("Conflicting", self.s.cli("agy","--conversation="+seed).stderr)
         self.assertEqual(rows(seed), [first])
 
-    def test_native_upgrade_keeps_discovery_models_and_acp_working(self):
+    def test_unverified_version_blocks_launch_and_recovers_without_rotation(self):
+        a, b = self.profile("first"), self.profile("second")
+        self.s.api("PUT", "settings", {"routing_mode":"round_robin"})
+        self.s.api("PUT", "current/agy", {"config_id":b["id"]})
+        fake = self.s.root/"bin/agy"
+        original = fake.read_text()
+        self.s.env.update(AGY_CLI_VERSION_OVERRIDE="1.6.1", AGY_CLI_DISABLE_AUTO_UPDATE="false")
+        for version in ("1.6.0", "1.6.2", "1.6.10", "1.6.1-rc.1", "1.6.1+local", "unknown"):
+            with self.subTest(version=version):
+                fake.write_text(original.replace("1.6.1", version))
+                report = self.s.api("GET", "versions")[1]["agy"]
+                self.assertEqual(report, {"version":version, "supported":False, "required_version":"1.6.1"})
+                p = self.s.cli("agy")
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("1.6.1", p.stderr)
+                self.assertIn("undocumented storage flags", p.stderr)
+        for args in [("agy", "acp"), ("agy", "models"), ("agy", "-p", "hi"), ("login", str(a["id"]))]:
+            p = self.s.cli(*args)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("1.6.1", p.stderr)
+        for c in (a, b):
+            self.assertFalse((Path(c["home"])/"last-run").exists())
+        fake.write_text(original)
+        self.assertEqual(self.s.cli("agy").returncode, 0)
+        self.assertEqual(self.s.api("GET","startups?tool=agy")[1]["items"][0]["config_id"], a["id"])
+
+    def test_version_is_rechecked_before_spawn_even_if_wrapper_did_not_change(self):
+        c = self.profile("wrapper")
+        self.s.api("PUT", "current/agy", {"config_id":c["id"]})
+        fake = self.s.root/"bin/agy"
+        version = fake.with_name("version")
+        version.write_text("1.6.1")
+        fake.write_text(fake.read_text().replace('print("1.6.1")',
+            'print(Path(__file__).with_name("version").read_text())'))
+        self.assertTrue(self.s.api("GET", "versions")[1]["agy"]["supported"])
+        version.write_text("1.7.0")
+        p = self.s.cli("agy", "models")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("1.6.1", p.stderr)
+        self.assertEqual(self.s.api("POST",f"accounts/{c['id']}/identity",{})[1]["state"], "unavailable")
+        self.assertFalse((Path(c["home"])/"last-run").exists())
+        self.assertFalse(self.s.api("POST","versions",{})[1]["agy"]["supported"])
+
+    def test_verified_native_replacement_keeps_discovery_models_and_acp_working(self):
         c = self.profile("version")
         self.login_markers(c)
         self.s.api("PUT", "current/agy", {"config_id":c["id"]})
         fake = self.s.root/"bin/agy"
-        fake.write_text(fake.read_text().replace("1.5.14", "1.5.16"))
+        fake.write_text(fake.read_text() + "\n# replacement build\n")
         d = Path(c["home"])/".gemini/antigravity-cli/conversations"
         for level in (d.parents[1], d.parent, d):
             level.mkdir(mode=0o700, exist_ok=True)
@@ -614,6 +694,7 @@ class Antigravity(unittest.TestCase):
             {"kind":"model","pool":"Claude and GPT models","label":"Claude and GPT models, Weekly","used_pct":100,"reset_at_ms":None},
         ]})
         obs = json.loads((home/"last-run").read_text())
+        self.assertEqual((obs["home"],obs["xdg_config_home"]), (str(self.s.root),None))
         self.assertEqual(obs["proxy"],["https://proxy.invalid:8443/"]*4)
         self.assertFalse(Path(obs["runtime"]).exists())
         command = {"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[
@@ -682,16 +763,15 @@ class Antigravity(unittest.TestCase):
         token.unlink()
         self.assertIsNone(self.wait_quota(c, "not_checked").get("snapshot"))
 
-    def test_quota_worker_reprobes_upgrade_and_refuses_a_non_native_replacement(self):
+    def test_quota_worker_refuses_an_unverified_upgrade(self):
         c = self.profile("pinned")
         self.assertEqual(self.s.cli("login", str(c["id"])).returncode, 0)
         exe = self.s.root/"bin/agy"
-        exe.write_text(exe.read_text().replace('print("1.5.14")', 'print("1.5.99")'))
         self.assertEqual(self.refresh_quota(stale_only=True), 1)
         good = self.wait_quota(c, "fresh")
         calls = Path(c["home"])/"usage-calls"
         self.assertEqual(len(calls.read_text().splitlines()), 1)
-        exe.write_text(exe.read_text().replace('print("1.5.99")', 'print("not the native tool")'))
+        exe.write_text(exe.read_text().replace('print("1.6.1")', 'print("1.6.2")'))
         self.assertFalse(self.s.api("GET", "accounts?tool=agy")[1]["supported"])
         self.allow_retry(c)
         self.assertEqual(self.refresh_quota(c), 1)
