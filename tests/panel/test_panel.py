@@ -854,6 +854,8 @@ class Panel(unittest.TestCase):
             dialog = page.get_by_role("dialog")
             provider = dialog.get_by_role("combobox", name="Provider", exact=True)
             expect(dialog.get_by_role("checkbox", name="Enabled", exact=True)).to_be_checked()
+            expect(provider).to_have_value("bigmodel")
+            provider.select_option("fireworks")
             expect(dialog.get_by_label("Account slug")).to_be_visible()
             provider.select_option("moonshot")
             expect(dialog.get_by_label("Account slug")).to_have_count(0)
@@ -933,7 +935,8 @@ class Panel(unittest.TestCase):
 
     def test_providers_select_filter_and_reopen_account(self):
         service = self.start_service()
-        for provider, label in (("together", "Team"), ("zai", "Personal"), ("zai", "Work")):
+        # Interleave providers with deliberately non-alphabetical account labels.
+        for provider, label in (("zai", "Work"), ("together", "Team"), ("zai", "Personal")):
             self.assertEqual(service.api("POST", "providers", {
                 "provider":provider, "config":{"api_key":"fixture"}, "label":label,
             })[0], 201)
@@ -942,15 +945,17 @@ class Panel(unittest.TestCase):
             self.open_grant_page(page, service, "providers")
             rows, heading = page.locator(".account-row"), page.locator(".detail h2")
             expect(rows).to_have_count(3)
+            expect(rows.locator("strong")).to_have_text(["Team", "Work", "Personal"])
             expect(heading).to_have_text("Team")
             self.assertLess(rows.first.bounding_box()["x"], heading.bounding_box()["x"])
             page.get_by_role("button", name="Z.ai", exact=True).click()
             expect(rows).to_have_count(2)
-            rows.filter(has_text="Work").click()
-            expect(heading).to_have_text("Work")
+            expect(rows.locator("strong")).to_have_text(["Work", "Personal"])
+            rows.filter(has_text="Personal").click()
+            expect(heading).to_have_text("Personal")
             page.reload()
-            expect(heading).to_have_text("Work")
-            expect(rows.filter(has_text="Work")).to_have_attribute("aria-pressed", "true")
+            expect(heading).to_have_text("Personal")
+            expect(rows.filter(has_text="Personal")).to_have_attribute("aria-pressed", "true")
             self.check_layout(page, "provider-settings")
             page.get_by_role("button", name="Add provider").click()
             expect(page.get_by_role("dialog").get_by_role("combobox", name="Provider", exact=True)).to_have_value("zai")
@@ -959,6 +964,10 @@ class Panel(unittest.TestCase):
             expect(rows).to_have_count(3)
             page.set_viewport_size({"width":320, "height":740})
             self.check_layout(page, "provider-list-mobile")
+            page.route("**/api/v1/providers/refresh", lambda route: route.fulfill(json={"queued": 0}))
+            page.get_by_role("link", name="Dashboard").click()
+            cards = page.get_by_role("region", name="Other providers").locator(".provider-card")
+            expect(cards.locator(".quota-name")).to_have_text(["Team", "Work", "Personal"])
 
     def test_manual_provider_refresh_during_automatic_backoff(self):
         service = self.start_service()
@@ -1052,6 +1061,9 @@ class Panel(unittest.TestCase):
             self.open_grant_page(page, service, "dashboard")
             section = page.get_by_role("region", name="Other providers")
             expect(section).to_contain_text("$42.35")
+            expect(section.locator(".provider-card h3")).to_have_text([
+                "BigModel (max)", "DeepInfra", "Fireworks AI", "Kimi Code", "Moonshot AI", "Together AI", "Z.ai (Pro)",
+            ])
             bigmodel = section.get_by_role("region", name="BigModel")
             expect(bigmodel.get_by_role("heading")).to_have_text("BigModel (max)")
             expect(bigmodel.locator(".quota-meta .pill")).to_have_count(0)

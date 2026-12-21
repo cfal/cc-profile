@@ -27,6 +27,15 @@ function providerName(account, descriptor) {
   return descriptor.name + (account.label ? " / " + account.label : "");
 }
 
+function providerList(data) {
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  const catalog = [...data.catalog].sort(byName);
+  const types = new Map(catalog.map(p => [p.id, p]));
+  // A stable sort by provider alone keeps the saved account order within each group.
+  const items = [...data.items].sort((a, b) => byName(types.get(a.provider), types.get(b.provider)));
+  return {catalog, types, items};
+}
+
 export function mountProviders(root, {
   api, el, btn, pill, refreshControl, percent,
   scheduleVisible, cancelTask, resetTime, quotaTime, updateQuotaTimes,
@@ -124,14 +133,15 @@ export function mountProviders(root, {
   }
 
   function draw(data) {
-    const enabled = data.items.filter(a => a.enabled);
+    const {types, items} = providerList(data);
+    const enabled = items.filter(a => a.enabled);
     all.button.hidden = !enabled.length;
     const checking = enabled.some(a => a.reading.loading);
     all.update(checking, enabled.every(a => a.reading.loading));
     status.removeAttribute("role");
     status.hidden = !!enabled.length;
     if (!enabled.length) {
-      status.textContent = data.items.length ? "No enabled providers." : "Set up balance and usage checks in the Providers tab.";
+      status.textContent = items.length ? "No enabled providers." : "Set up balance and usage checks in the Providers tab.";
     }
     const ids = new Set(enabled.map(a => a.id));
     for (const [id, entry] of cards) {
@@ -144,10 +154,10 @@ export function mountProviders(root, {
       let entry = cards.get(a.id);
       if (entry?.revision !== a.revision) {
         entry?.section.remove();
-        entry = card(a, data.catalog.find(p => p.id === a.provider));
+        entry = card(a, types.get(a.provider));
         cards.set(a.id, entry);
-        grid.insertBefore(entry.section, grid.children[i] || null);
       }
+      if (grid.children[i] !== entry.section) grid.insertBefore(entry.section, grid.children[i] || null);
       entry.update(a.reading);
     });
     return enabled;
@@ -186,10 +196,10 @@ export function mountProviders(root, {
   scheduleVisible("providers", () => read(true));
 }
 
-export function providerSettings({catalog, items}, params, {
+export function providerSettings(data, params, {
   api, el, btn, ib, field, select, modal, proxyFields, proxyModes, pill, guard, go, render, datum, empty, providerTabs,
 }) {
-  const types = new Map(catalog.map(p => [p.id, p]));
+  const {catalog, types, items} = providerList(data);
   const filter = types.has(params.get("type")) ? params.get("type") : "";
   const accounts = items.filter(a => !filter || a.provider === filter);
   const selected = accounts.find(a => a.id === params.get("id")) || accounts[0];
