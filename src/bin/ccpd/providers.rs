@@ -176,7 +176,8 @@ pub async fn refresh(State(s): State<Shared>, Json(request): Json<Refresh>) -> R
         .filter(|a| a.enabled && request.id.as_ref().is_none_or(|id| id == &a.id))
     {
         let reading = readings.entry(account.id.clone()).or_default();
-        if reading.loading || reading.retry > ms || (request.stale_only && !reading.stale(ms)) {
+        // Back off automatic checks. An explicit refresh can retry immediately.
+        if reading.loading || (request.stale_only && (reading.retry > ms || !reading.stale(ms))) {
             continue;
         }
         reading.loading = true;

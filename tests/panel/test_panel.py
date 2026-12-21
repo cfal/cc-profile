@@ -877,6 +877,34 @@ class Panel(unittest.TestCase):
             expect(section.locator(".provider-card")).to_have_count(0)
             self.assertEqual(service.api("GET", "providers")[1]["items"], [])
 
+    def test_manual_provider_refresh_during_automatic_backoff(self):
+        service = self.start_service()
+        account = service.api("POST", "providers", {"provider": "zai", "config": {"api_key": "fixture"}})[1]
+        data = service.api("GET", "providers")[1]
+        reading = data["items"][0]["reading"]
+        reading.update(stale=True, error="Provider rate limit reached.", retry_ms=1893456300000)
+        with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
+            page = browser.new_page()
+            page.clock.set_fixed_time("2030-01-01T00:00:00Z")
+            requests = []
+            def refresh(route):
+                requests.append(route.request.post_data_json)
+                if len(requests) == 1:
+                    reading["error"] = "Connection failed."
+                else:
+                    reading.update(stale=False, error=None, retry_ms=0, success_ms=1893456000000)
+                route.fulfill(json={"queued": 1})
+            page.route("**/api/v1/providers", lambda route: route.fulfill(json=data))
+            page.route("**/api/v1/providers/refresh", refresh)
+            self.open_grant_page(page, service, "dashboard")
+            section = page.get_by_role("region", name="Other providers")
+            expect(section).to_contain_text("Provider rate limit reached.")
+            section.get_by_role("button", name="Refresh Z.ai").click()
+            expect(section).to_contain_text("Connection failed.")
+            section.get_by_role("button", name="Refresh other providers").click()
+            expect(section).to_contain_text("Last updated")
+            self.assertEqual(requests, [{"id":account["id"], "revision":1}, {}])
+
     def test_provider_metrics_stay_separate_from_routing_and_startup_filters(self):
         service = self.start_service()
         for provider in ("moonshot", "bigmodel", "fireworks", "zai", "together"):

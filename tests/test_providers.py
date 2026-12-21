@@ -116,5 +116,17 @@ class Providers(unittest.TestCase):
             time.sleep(0.05)
         self.assertIsNone(items[0]["reading"]["error"])
         self.assertIn("proxy", items[1]["reading"]["error"])
-        self.assertEqual(self.api("POST", "/refresh", {"id": b["id"], "revision": 1})["queued"], 0)
+        self.assertGreater(items[1]["reading"]["retry_ms"], time.time() * 1000)
+        self.assertEqual(self.api("POST", "/refresh", {"stale_only": True})["queued"], 0)
+        gate.clear()
+        self.assertEqual(self.api("POST", "/refresh", {"id": b["id"], "revision": 1})["queued"], 1)
+        self.assertEqual(second.get(timeout=4)[0], "api.together.ai:443")
+        self.assertEqual(self.api("POST", "/refresh", {})["queued"], 0)
+        gate.set()
+        for _ in range(100):
+            if not self.api()["items"][1]["reading"]["loading"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.api("POST", "/refresh", {})["queued"], 1)
+        self.assertEqual(second.get(timeout=4)[0], "api.together.ai:443")
         self.assertTrue(first.empty() and second.empty())

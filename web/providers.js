@@ -117,8 +117,8 @@ export function mountProviders(root, {
         el("div", {class: "actions"}, edit, a.enabled && check.button, remove)), body);
     let last;
     function update(r) {
-      check.update(r.loading, r.loading || retrying(r));
-      const signature = JSON.stringify([r, retrying(r)]);
+      check.update(r.loading);
+      const signature = JSON.stringify(r);
       if (last === signature) return;
       last = signature;
       if (!a.enabled) return body.replaceChildren(pill("Monitoring paused"));
@@ -128,10 +128,7 @@ export function mountProviders(root, {
       if (r.stale && r.snapshot) meta.append(pill("Stale", "amber"));
       if (!r.success_ms && !r.error) meta.append(caption(r.loading ? "Checking…" : "Not checked"));
       const content = [meta];
-      if (r.error) {
-        const retry = retrying(r) ? " Retry after " + new Date(r.retry_ms).toLocaleTimeString() + "." : "";
-        content.push(el("p", {class: "caption warn"}, r.error + retry));
-      }
+      if (r.error) content.push(el("p", {class: "caption warn"}, r.error));
       if (r.snapshot) {
         content.push(...r.snapshot.items.map(item => metric(item, r.stale)));
         for (const warning of r.snapshot.warnings) content.push(el("p", {class: "caption warn"}, warning));
@@ -148,14 +145,7 @@ export function mountProviders(root, {
     const enabled = data.items.filter(a => a.enabled);
     all.button.hidden = !enabled.length;
     const checking = enabled.some(a => a.reading.loading);
-    all.update(checking, checking || enabled.every(a => retrying(a.reading)));
-    cancelTask("provider-retry");
-    const retries = enabled.map(a => a.reading).filter(retrying).map(r => r.retry_ms);
-    if (retries.length) {
-      scheduleVisible("provider-retry", () => {
-        if (root.isConnected) draw(data);
-      }, Math.max(1, Math.min(...retries) - Date.now()));
-    }
+    all.update(checking, enabled.every(a => a.reading.loading));
     status.removeAttribute("role");
     status.hidden = !!data.items.length;
     status.textContent = "Track API balances, spending and quotas separately from chat routing.";
