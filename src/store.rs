@@ -14,7 +14,6 @@ use std::{
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
-use url::Url;
 
 pub struct Store {
     db: Mutex<Connection>,
@@ -76,20 +75,9 @@ impl Config {
             && (self.tool != "agy" || crate::agy::has_login(&self.home).is_ok())
     }
     pub fn public(&self) -> Value {
-        fn redact(raw: &Option<String>) -> Value {
-            raw.as_ref()
-                .and_then(|s| Url::parse(s).ok())
-                .map(|mut url| {
-                    let saved = !url.username().is_empty() || url.password().is_some();
-                    let _ = url.set_password(None);
-                    let _ = url.set_username("");
-                    json!({"url":url.as_str(),"credentials_saved":saved})
-                })
-                .unwrap_or(Value::Null)
-        }
         json!({"id":self.id,"tool":self.tool,"label":self.label,"home":self.home,"enabled":self.enabled,
             "current":self.is_default_account,"priority":self.priority,"revision":self.revision,"present":self.present(),"proxy_mode":self.mode,
-            "proxy_url":redact(&self.proxy_url)})
+            "proxy_url":crate::proxy::redact(self.proxy_url.as_deref())})
     }
 }
 pub fn routing_mode(db: &Connection, agent: &str) -> Result<RoutingMode> {
@@ -176,52 +164,6 @@ fn label(raw: &str) -> Result<&str> {
     } else {
         Ok(s)
     }
-}
-fn proxy(raw: &Value) -> Result<Option<String>> {
-    if raw.is_null() {
-        return Ok(None);
-    }
-    let bad = || {
-        Error::bad(
-            "bad_proxy",
-            "Expected an HTTP(S) proxy URL without a path, query or fragment.",
-        )
-    };
-    let s = raw.as_str().ok_or_else(bad)?;
-    if s.len() > 2048
-        || s.chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-    {
-        return Err(bad());
-    }
-    let u = Url::parse(s).map_err(|_| bad())?;
-    if !matches!(u.scheme(), "http" | "https")
-        || u.host().is_none()
-        || u.path() != "/"
-        || u.query().is_some()
-        || u.fragment().is_some()
-    {
-        return Err(bad());
-    }
-    Ok(Some(u.to_string()))
-}
-fn proxy_settings(v: &Value, c: Option<&Config>) -> Result<(String, Option<String>)> {
-    let mode = match v.get("proxy_mode") {
-        Some(v) => v.as_str().unwrap_or(""),
-        None => c.map(|c| c.mode.as_str()).unwrap_or("inherit"),
-    };
-    if !matches!(mode, "inherit" | "custom" | "direct") {
-        return Err(Error::bad("bad_proxy", "Unknown proxy mode."));
-    }
-    let url = v
-        .get("proxy_url")
-        .map(proxy)
-        .transpose()?
-        .unwrap_or_else(|| c.and_then(|c| c.proxy_url.clone()));
-    if mode == "custom" && url.is_none() {
-        return Err(Error::bad("bad_proxy", "Set a proxy URL for Custom mode."));
-    }
-    Ok((mode.to_owned(), if mode == "custom" { url } else { None }))
 }
 pub fn revision(v: &Value, c: &Config) -> Result<()> {
     if v.get("revision").and_then(Value::as_i64) != Some(c.revision) {
@@ -492,7 +434,7 @@ impl Store {
         }
         label(v["label"].as_str().unwrap_or(""))?;
         priority(&v, 0)?;
-        proxy_settings(&v, None)?;
+        crate::proxy::settings(&v, None)?;
         let t = tool(v["tool"].as_str().unwrap_or(""))?;
         let root = self.accounts_dir.join(t);
         crate::paths::private_dir(&self.accounts_dir)?;
@@ -574,7 +516,7 @@ impl Store {
         }
         let normalized: PathBuf = requested.components().collect();
         let home = normalized.to_str().ok_or_else(Error::denied)?;
-        let (mode, url) = proxy_settings(v, None)?;
+        let (mode, url) = crate::proxy::settings(v, None)?;
         let priority = priority(v, 0)?;
         self.write(|db|{
             let legacy: Option<String> = db.query_row(
@@ -638,7 +580,7 @@ impl Store {
                 Some(value) => value.as_bool().ok_or_else(|| Error::bad("bad_enabled", "Expected a boolean."))?,
                 None => c.enabled,
             };
-            let (mode, url) = proxy_settings(v, Some(&c))?;
+            let (mode, url) = crate::proxy::settings(v, Some((&c.mode, c.proxy_url.as_deref())))?;
             let priority = priority(v, c.priority)?;
             let home = moved.as_deref().and_then(Path::to_str);
             db.execute(

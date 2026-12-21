@@ -788,21 +788,7 @@ function editDirectory(c) {
   });
   home.focus();
 }
-function accountForm(filter, c) {
-  const provider = !c && !filter && select(Object.entries(names), "claude", {required: true});
-  const label = el("input", { required: true, maxlength: 100, value: c?.label || "" }),
-    priority = el("input", {type: "number", min: 0, max: 100, step: 1, required: true,
-      value: c?.priority ?? 0, "aria-describedby": "priority-hint"}),
-    home = el("input", { placeholder: "/home/user/profiles/work/config" });
-  const source = select([["new", "Create new profile"], ["existing", "Use existing directory"]],
-    "new", {"aria-label": "Profile directory"});
-  const homeField = field("Existing config directory", home);
-  const updateSource = () => {
-    home.required = source.value === "existing";
-    homeField.hidden = !home.required;
-  };
-  source.onchange = updateSource;
-  updateSource();
+function proxyFields(c) {
   const mode = select(
     [
       ["inherit", "Inherit environment"],
@@ -827,6 +813,30 @@ function accountForm(filter, c) {
   const toggle = () => (fields.hidden = mode.value !== "custom");
   mode.onchange = toggle;
   toggle();
+  return {
+    controls: [field("Proxy mode", mode), fields],
+    values: () => ({
+      proxy_mode: mode.value,
+      ...(mode.value === "custom" && proxy.value ? {proxy_url: proxy.value} : {}),
+    }),
+  };
+}
+function accountForm(filter, c) {
+  const provider = !c && !filter && select(Object.entries(names), "claude", {required: true});
+  const label = el("input", { required: true, maxlength: 100, value: c?.label || "" }),
+    priority = el("input", {type: "number", min: 0, max: 100, step: 1, required: true,
+      value: c?.priority ?? 0, "aria-describedby": "priority-hint"}),
+    home = el("input", { placeholder: "/home/user/profiles/work/config" });
+  const source = select([["new", "Create new profile"], ["existing", "Use existing directory"]],
+    "new", {"aria-label": "Profile directory"});
+  const homeField = field("Existing config directory", home);
+  const updateSource = () => {
+    home.required = source.value === "existing";
+    homeField.hidden = !home.required;
+  };
+  source.onchange = updateSource;
+  updateSource();
+  const connection = proxyFields(c);
   let heading = "Add profile";
   if (c) heading = "Edit config";
   else if (filter) heading = "Add " + names[filter] + " profile";
@@ -838,19 +848,17 @@ function accountForm(filter, c) {
       field("Priority", priority),
       el("p", {id: "priority-hint", class: "caption"}, "0–100. Higher values win in priority mode."),
       ...(!c ? [field("Profile directory", source), homeField] : []),
-      field("Proxy mode", mode),
-      fields,
+      ...connection.controls,
     ],
     c ? "Save changes" : "Add profile",
     async () => {
       const t = c?.tool || filter || provider.value;
-      const v = { label: label.value.trim(), proxy_mode: mode.value, priority: priority.valueAsNumber };
-      if (mode.value === "custom" && proxy.value) v.proxy_url = proxy.value;
+      const v = { label: label.value.trim(), priority: priority.valueAsNumber, ...connection.values() };
       const saved = c
         ? await api("accounts/" + c.id, "PATCH", { revision: c.revision, ...v })
         : await api("accounts", "POST", { tool: t, ...(source.value === "new" ? {create: true} : {home: home.value.trim()}), ...v });
       go("accounts", { tool: filter, id: saved.id });
-      const proxyChanged = c && (mode.value !== c.proxy_mode || (mode.value === "custom" && proxy.value));
+      const proxyChanged = c && (v.proxy_mode !== c.proxy_mode || v.proxy_url);
       if (!c) notice("Profile added. Not enabled for chats.");
       else if (t === "codex" && proxyChanged)
         notice("Config updated. A running Codex TUI daemon may keep its previous proxy until it restarts.");

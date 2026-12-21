@@ -4,6 +4,7 @@ pub mod listed;
 pub mod native;
 pub mod paths;
 pub mod protocol;
+pub mod proxy;
 pub mod quota;
 pub mod rollout;
 pub mod routing;
