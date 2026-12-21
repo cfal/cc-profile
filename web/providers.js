@@ -3,13 +3,16 @@ const money = (amount, currency) => new Intl.NumberFormat(undefined, {
   style: "currency", currency, maximumFractionDigits: 9,
 }).format(amount);
 const count = value => new Intl.NumberFormat(undefined, {maximumFractionDigits: 6}).format(value);
+const compact = new Intl.NumberFormat("en-US", {notation: "compact", maximumFractionDigits: 1});
+// Compact notation stops at trillions. Bound larger counters as well.
+const tokens = value => value >= 1e15 ? Number(value).toExponential(1) : compact.format(value);
 
-function metricText(v, percent) {
+function metricText(v, percent, formatCount = count) {
   switch (v.type) {
     case "money": return money(v.amount, v.currency);
     case "percentage": return percent(v.used_pct) + " used";
-    case "count": return count(v.value) + " " + v.unit;
-    case "quota": return count(v.used) + " / " + count(v.limit) + " " + v.unit;
+    case "count": return formatCount(v.value) + " " + v.unit;
+    case "quota": return formatCount(v.used) + " / " + formatCount(v.limit) + " " + v.unit;
     case "budget": return money(v.spent, v.currency) + " / " + money(v.limit, v.currency);
     case "text": return v.text;
     default: return "Unavailable";
@@ -41,22 +44,28 @@ export function mountProviders(root, {
     const periods = {today: "Today", week: "This week", month: "This month"};
     const columns = [["tokens", "Tokens"], ["spend", "Spend"], ["prepaid", "Prepaid"]]
       .filter(([key]) => rows.some(row => row[key] != null));
+    function cell(key, value) {
+      if (value == null) return el("td", {}, el("span", {"aria-label": "Unavailable"}, "—"));
+      if (key !== "tokens") return el("td", {}, money(value, currency));
+      const title = Number.isSafeInteger(value) ? count(value) : null;
+      return el("td", {title}, tokens(value));
+    }
     return el("div", {class: "provider-usage"},
       el("table", {"aria-label": label + " in UTC"},
         el("thead", {}, el("tr", {}, el("th", {scope: "col"}, "Period (UTC)"),
           columns.map(([, title]) => el("th", {scope: "col"}, title)))),
         el("tbody", {}, rows.map(row => el("tr", {},
           el("th", {scope: "row"}, periods[row.period]),
-          columns.map(([key]) => el("td", {}, row[key] == null
-            ? el("span", {"aria-label": "Unavailable"}, "—")
-            : key === "tokens" ? count(row[key]) : money(row[key], currency))))))),
+          columns.map(([key]) => cell(key, row[key])))))),
       period && caption(period));
   }
 
   function metric(item, stale) {
     const {value, label, presentation, reset_at_ms: reset} = item;
     if (presentation.kind === "table") return usageTable(item);
-    const formatted = metricText(value, percent);
+    const isTokens = value.unit === "tokens";
+    const formatted = metricText(value, percent, isTokens ? tokens : count);
+    const title = isTokens ? metricText(value, percent) : null;
     if (presentation.kind === "bar") {
       const used = value.type === "percentage" ? value.used_pct : 100 * (value.used ?? value.spent) / value.limit;
       const remaining = presentation.direction === "remaining";
@@ -68,11 +77,11 @@ export function mountProviders(root, {
         el("div", {class: "quota-value"}, el("span", {}, summary),
           el("progress", {max: 100, value: amount, class: stale || expired ? "stale-meter" : "",
             "aria-label": label + (remaining ? " remaining" : " used"), "aria-valuetext": summary})),
-        el("div", {class: "metric-detail"},
+        el("div", {class: "metric-detail", title},
           value.type !== "percentage" && caption(formatted + " used"), reset && resetTime(reset)));
     }
     const hero = presentation.kind === "hero";
-    return el("div", {class: hero ? "metric-hero" : "metric-row"},
+    return el("div", {class: hero ? "metric-hero" : "metric-row", title},
       el("div", {}, label, item.period && caption(item.period)),
       presentation.kind === "badge" ? pill(formatted) : el("strong", {}, formatted),
       reset && resetTime(reset));

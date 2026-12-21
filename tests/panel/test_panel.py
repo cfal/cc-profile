@@ -977,13 +977,15 @@ class Panel(unittest.TestCase):
              metric("Vouchers", "money", "row", amount="10", currency="USD")],
             [metric("Account balance", "money", "hero", amount="128.5", currency="CNY"),
              metric("5-hour · Credits", "quota", "bar", reset=now+7200000, used="280", limit="1000", unit="credits"),
-             metric("Weekly · Tokens", "percentage", "bar", reset=now+345600000, used_pct=62)],
+             metric("Weekly · Tokens", "quota", "bar", reset=now+345600000,
+                    used="200000000", limit="2200000000", unit="tokens")],
             [metric("Rated spend", "money", "hero", "Prior 30 days", amount="0", currency="USD"),
              metric("Usage", "usage", "table", currency="USD", rows=[
                  {"period":"today", "spend":"0.15"}, {"period":"week", "spend":"0.15"},
                  {"period":"month", "spend":"0.15"},
              ])],
-            [metric("5-hour · Tokens", "percentage", "bar", reset=now+5400000, used_pct=55),
+            [metric("5-hour · Tokens", "quota", "bar", reset=now+5400000,
+                    used="999999999", limit="2000000000000", unit="tokens"),
              metric("Weekly · Tokens", "percentage", "bar", reset=now+259200000, used_pct=18)],
             [metric("Organization spend", "money", "hero", "2030-01 UTC · completed hours", amount="18.72", currency="USD"),
              metric("Usage", "usage", "table", currency="USD", rows=[
@@ -1023,6 +1025,9 @@ class Panel(unittest.TestCase):
             bar = section.get_by_role("progressbar", name="5-hour · Credits remaining")
             expect(bar).to_have_attribute("value", "72")
             expect(section).to_contain_text("280 / 1,000 credits used")
+            expect(section).to_contain_text("200M / 2.2B tokens used")
+            expect(section).to_contain_text("1B / 2T tokens used")
+            expect(section.get_by_title("200,000,000 / 2,200,000,000 tokens")).to_be_visible()
             expect(section.get_by_role("link")).to_have_count(0)
             expect(section.get_by_role("button")).to_have_count(8)
             deep = section.get_by_role("region", name="DeepInfra")
@@ -1030,7 +1035,8 @@ class Panel(unittest.TestCase):
             usage = deep.get_by_role("table", name="Usage in UTC")
             expect(usage.get_by_role("columnheader")).to_have_text(["Period (UTC)", "Tokens", "Spend"])
             expect(usage.get_by_role("rowheader")).to_have_text(["Today", "This week", "This month"])
-            expect(usage.get_by_role("cell")).to_have_text(["0", "$0.00", "—", "—", "1,234,567", "$3.25"])
+            expect(usage.get_by_role("cell")).to_have_text(["0", "$0.00", "—", "—", "1.2M", "$3.25"])
+            expect(usage.get_by_text("1.2M", exact=True)).to_have_attribute("title", "1,234,567")
             together = section.get_by_role("region", name="Together AI")
             expect(together.get_by_role("columnheader")).to_have_text(["Period (UTC)", "Spend", "Prepaid"])
             expect(together.get_by_role("cell").last).to_have_text("$6.85")
