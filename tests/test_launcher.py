@@ -195,6 +195,19 @@ sys.exit(17)
         self.assertEqual(p.returncode,17,p.stderr)
         self.assertEqual(json.loads(self.calls[0][1])["binary"],str(self.native))
 
+    def test_claude_update_requires_unchanged_arguments_and_default_decision(self):
+        for argv, change in [
+            (["upgrade"], {"decision":"round_robin"}),
+            (["update"], {"config_id":0}),
+            (["update"], {"argv":["doctor"]}),
+            (["update", "--help"], {"argv":["update"]}),
+            (["hello"], {"argv":["upgrade"]}),
+        ]:
+            self.respond = lambda path,r: (200, dict(self.plan(r), **change))
+            result = self.run_ccp("claude", *argv)
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertIn("Invalid launch plan", result.stderr)
+
     def test_invalid_plans_never_execute(self):
         for bad in [{"env_unset":["PATH"]},{"env_set":{"CLAUDE_CONFIG_DIR":"relative"}},
                     {"env_set":{"CLAUDE_CONFIG_DIR":"/profile","UNEXPECTED_KEY":"bad"}},

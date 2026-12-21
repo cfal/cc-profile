@@ -1,5 +1,7 @@
 use ccpd::{
-    invocation::{Intent, Invocation, classify, codex_external_endpoint, http_endpoint},
+    invocation::{
+        Intent, Invocation, classify, codex_external_endpoint, http_endpoint, native_update,
+    },
     native::{PROXIES, native_executable, profile_home_env, version_probe_reply},
     paths,
     protocol::{
@@ -46,6 +48,12 @@ const HELP: &str = "Usage: ccp <claude|codex|agy> [native arguments...]
   ccp agy acp [--for-session <session-id>]
   ccp login <profile-id> [--status]
   ccp usage <antigravity-profile-id>
+  ccp claude update                    (or upgrade)
+  ccp codex update
+  ccp agy update
+
+Native updates use the tool's default account. Check Settings > Binary versions
+before updating AgY. CCP requires an exact AgY version for managed launches.
 
 New chats follow the routing policy; exact resumes use their original config. No transfers,
 pickers or --last. Choose each provider's default account for maintenance commands in
@@ -128,8 +136,12 @@ fn debug_route(plan: &Plan, home: &str) {
 fn validate<'a>(plan: &'a Plan, req: &Request) -> Result<(&'a str, Option<Invocation>)> {
     let path = validate_patch(plan, req)?;
     let mut managed = None;
+    if native_update(&plan.tool, &plan.argv) && plan.argv != req.argv {
+        return Err(invalid());
+    }
     if req.login_profile.is_none()
         && (req.tool != "claude"
+            || native_update(&req.tool, &req.argv)
             || req
                 .argv
                 .iter()
@@ -282,6 +294,10 @@ impl NativeExec {
     }
 }
 fn direct_endpoint(tool: &str, argv: &[String], cwd: &Path, overrides: &[String]) -> bool {
+    // An update is installation maintenance even when a custom endpoint is set.
+    if native_update(tool, argv) {
+        return false;
+    }
     match tool {
         "claude" => {
             overrides.iter().all(|k| {

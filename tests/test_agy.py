@@ -272,6 +272,31 @@ sys.exit("flags provided but not defined: -gemini_dir")
         self.assertEqual(self.s.cli("agy").returncode, 0)
         self.assertEqual(self.s.api("GET","startups?tool=agy")[1]["items"][0]["config_id"], a["id"])
 
+    def test_update_uses_default_profile_and_preserves_the_native_result(self):
+        first = self.profile("first")
+        default = self.profile("updater")
+        self.profile("after-updater")
+        self.s.api("PUT", "settings", {"routing_mode":"round_robin"})
+        alias = self.s.root / "agy"
+        alias.symlink_to(svc.LAUNCHER)
+        self.assertIn("Set a default account", self.s.cli("agy", "update").stderr)
+        self.assertEqual(self.s.api("PUT", "current/agy", {"config_id":default["id"]})[0], 200)
+        for cmd in ([alias, "update"], [svc.LAUNCHER, "agy", "update"]):
+            p = subprocess.run(cmd, text=True, capture_output=True, env=self.s.env, cwd=self.s.root, timeout=8)
+            self.assertEqual((p.returncode, p.stderr), (17, "fixture update\n"))
+            self.assertEqual(json.loads(p.stdout), {"home":default["home"], "argv":["update"]})
+        obs = json.loads((Path(default["home"])/"last-run").read_text())
+        self.assertEqual(obs["home"], self.s.env["HOME"])
+        self.assertEqual(obs["xdg_config_home"], self.s.env["XDG_CONFIG_HOME"])
+        self.assertEqual(obs["proxy"], ["https://proxy.invalid:8443/"] * 4)
+        self.assertFalse(Path(obs["runtime"]).exists())
+        rows = self.s.api("GET", "startups?tool=agy")[1]["items"]
+        self.assertEqual([(r["intent"],r["reason"],r["config_id"]) for r in rows],
+                         [("misc","current",default["id"])] * 2 + [("misc","no_current",None)])
+        self.assertEqual(self.s.api("GET", "sessions?tool=agy")[1]["items"], [])
+        self.assertEqual(self.s.cli("agy").returncode, 0)
+        self.assertEqual(self.s.api("GET","startups?tool=agy")[1]["items"][0]["config_id"], first["id"])
+
     def test_active_identity_checks_only_selected_profile_without_routing(self):
         default_account, disabled = self.profile("default"), self.profile("disabled", enable=False)
         self.login_markers(disabled)
@@ -602,7 +627,8 @@ sys.exit("flags provided but not defined: -gemini_dir")
                 self.assertNotEqual(p.returncode, 0)
                 self.assertIn("1.6.1", p.stderr)
                 self.assertIn("undocumented storage flags", p.stderr)
-        for args in [("agy", "acp"), ("agy", "models"), ("agy", "-p", "hi"), ("login", str(a["id"]))]:
+        for args in [("agy", "acp"), ("agy", "models"), ("agy", "update"),
+                     ("agy", "-p", "hi"), ("login", str(a["id"]))]:
             p = self.s.cli(*args)
             self.assertNotEqual(p.returncode, 0)
             self.assertIn("1.6.1", p.stderr)

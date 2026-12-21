@@ -62,6 +62,9 @@ That is all you need for one account. To try rotation, add and enable a second a
 | Run a one-shot | `ccp claude -p 'Summarize this project'` | `ccp codex exec --ephemeral 'Summarize this project'` | `ccp agy -p 'Summarize this project'` |
 | Resume a terminal session | `ccp claude --resume <uuid>` | `ccp codex resume <uuid>` | `ccp agy --conversation <uuid>` |
 | Check the default account | `ccp claude auth status` | `ccp codex login status` | `ccp agy models` (catalog access) |
+| Update the native CLI | `ccp claude update` or `ccp claude upgrade` | `ccp codex update` | `ccp agy update` |
+
+**Native updates** require an enabled **Default** account for that tool, even with only one account. The updater runs with that profile and its proxy settings. It can change the installation shared by all accounts. **Updating AgY away from 1.6.1 blocks further managed AgY launches** until the [version requirement](docs/antigravity.md#verifying-an-agy-upgrade) is met.
 
 **Sessions** is the easiest way to resume: find the session, copy its command, and run it from the intended workspace. AgY also accepts `--resume <uuid>` and `-r <uuid>`. Use an exact ID, not a picker or “most recent”: different accounts have different histories. For Codex and AgY, a startup may show **Unknown** even after a saved session appears. CCP can identify the account from the saved file without knowing which terminal created it.
 

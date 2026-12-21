@@ -155,6 +155,12 @@ For managed launches, `ccp` sends argv and cwd over a private Unix socket, appli
 
 Interactive Claude can dispatch a subcommand even after `--`. The router refuses ambiguous forms such as `ccp claude -- rc` and `ccp claude -- update`; to use a verb as a literal one-word prompt, use print mode, e.g. `ccp claude -p -- rc`.
 
+### Update a native CLI
+
+Run `ccp claude update`, `ccp codex update` or `ccp agy update`. With [launcher symlinks](#shells-and-automation), omit `ccp`. Only Claude also accepts `upgrade`. Codex treats `codex upgrade` as a chat prompt. Append `--help` to an update command to inspect native help.
+
+In **Accounts**, choose an enabled profile for the tool and click **Set as default**. Both the update and its help require this selection. CCP applies the profile's proxy settings and forwards the native output and exit status. An update does not create a session or advance rotation. The native updater can replace the shared executable for every profile. Check the [AgY version requirement](antigravity.md#verifying-an-agy-upgrade) before running `agy update`.
+
 ### One-shot prompts
 
 ```sh

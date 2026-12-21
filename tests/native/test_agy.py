@@ -86,6 +86,17 @@ class NativeACP(unittest.TestCase):
         self.assertEqual(s.api("GET","startups?tool=agy")[1]["items"][0]["config_id"], self.profile["id"])
         self.assert_profile_storage(self.profile)
 
+    def test_explicit_update_uses_default_profile_updater_offline(self):
+        s, c = self.service, self.profile
+        self.assertEqual(s.api("PUT", "current/agy", {"config_id":c["id"]})[0], 200)
+        # The native wrapper has no network and its executable is mounted read-only.
+        p = s.cli("agy", "update")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("Checking for updates", p.stdout + p.stderr)
+        self.assertTrue((Path(c["home"])/".gemini/antigravity-cli/updater").is_dir())
+        self.assertFalse((s.root/".gemini").exists())
+        self.assertEqual(s.api("GET","sessions?tool=agy")[1]["items"], [])
+
     def test_models_reaches_signed_out_native_cli(self):
         s, c = self.service, self.profile
         endpoint = f"accounts/{c['id']}/identity"

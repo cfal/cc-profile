@@ -161,6 +161,15 @@ class Endpoints(unittest.TestCase):
                               "--config", 'service_tier="default"', "-"], codex)
         self.invoke("codex", [*server, *flags, *CATALOG], dict(offline, OPENAI_BASE_URL="https://fixture.invalid/v1"), code=1)
 
+    def test_claude_updates_cannot_use_unmanaged_endpoint_dispatch(self):
+        started = self.s.root / "native-started"
+        env = dict(self.claude, FIXTURE_STARTED=str(started))
+        for verb in ("update", "upgrade"):
+            self.invoke("claude", [verb], env, code=1)
+        self.assertFalse(started.exists())
+        rows = self.s.api("GET", "startups")[1]["items"]
+        self.assertEqual([r["reason"] for r in rows], ["identity_override"] * 2)
+
     def test_direct_dispatch_stops_at_second_launcher(self):
         root = self.s.root
         aliases = root / "aliases"

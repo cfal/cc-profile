@@ -172,6 +172,14 @@ fn claude_command(word: &str) -> bool {
             | "upgrade"
     )
 }
+// Only a leading native verb can request an update. The same word can be a
+// prompt, an option value, or a nested command such as "plugin update".
+pub fn native_update(tool: &str, args: &[String]) -> bool {
+    matches!(
+        (tool, args.first().map(String::as_str)),
+        ("claude" | "codex" | "agy", Some("update")) | ("claude", Some("upgrade"))
+    )
+}
 fn compact_window(s: &str) -> bool {
     s.strip_suffix('k')
         .and_then(|v| v.parse::<u16>().ok())
@@ -378,9 +386,25 @@ fn parse_invocation(
     mut endpoint: Option<&mut CodexEndpoint>,
     option: &mut Option<usize>,
 ) -> Result<Invocation> {
+    if native_update(tool, args) {
+        match &args[1..] {
+            [] => {}
+            [flag] if flag == "--help" || tool != "agy" && flag == "-h" => {}
+            _ => return Err(unsupported()),
+        }
+        return Ok(Invocation {
+            intent: Intent::Misc,
+            codex_mcp: None,
+            agy_pool: None,
+            agy_tui: false,
+            agy_text_stdin: false,
+            workspace: cwd.into(),
+        });
+    }
     if tool == "agy" {
         let (intent, agy_tui, agy_text_stdin, agy_pool) = if matches!(args, [a] if matches!(a.as_str(), "--version" | "--help" | "models"))
             || matches!(args, [a,b] if a=="acp" && b=="--help")
+            || args == ["help", "update"]
         {
             (Intent::Misc, false, false, None)
         } else if args.first().is_some_and(|a| a == "acp") {
@@ -873,6 +897,57 @@ mod tests {
     }
     fn print(args: &[&str]) -> Intent {
         Intent::Print(args.iter().map(|s| s.to_string()).collect())
+    }
+    #[test]
+    fn native_updates_are_exact_non_rotating_commands() {
+        for (tool, verb) in [
+            ("claude", "update"),
+            ("claude", "upgrade"),
+            ("codex", "update"),
+            ("agy", "update"),
+        ] {
+            for args in [vec![verb], vec![verb, "--help"]] {
+                let i = parse(tool, &args).unwrap();
+                assert_eq!(i.intent, Intent::Misc);
+                assert!(!i.agy_tui && !i.agy_text_stdin && i.agy_pool.is_none());
+            }
+            if tool != "agy" {
+                assert_eq!(parse(tool, &[verb, "-h"]).unwrap().intent, Intent::Misc);
+            }
+            for extra in ["now", "--check", "--resume", "--print", "--model=x"] {
+                assert!(
+                    parse(tool, &[verb, extra]).is_err(),
+                    "{tool} {verb} {extra}"
+                );
+            }
+        }
+        for tool in ["agy", "codex"] {
+            assert_eq!(
+                parse(tool, &["help", "update"]).unwrap().intent,
+                Intent::Misc
+            );
+        }
+        assert!(parse("agy", &["--", "update"]).is_err());
+        assert!(parse("agy", &["upgrade"]).is_err());
+        assert!(parse("claude", &["--", "upgrade"]).is_err());
+        assert!(parse("claude", &["-p", "update"]).is_err());
+        assert_eq!(
+            parse("claude", &["-p", "--", "upgrade"]).unwrap().intent,
+            print(&["--no-session-persistence", "-p", "--", "upgrade"])
+        );
+        assert_eq!(
+            parse("agy", &["-p", "update"]).unwrap().intent,
+            print(&["--print=update"])
+        );
+        for (tool, args) in [
+            ("claude", vec!["--name", "update"]),
+            ("codex", vec!["--", "update"]),
+            ("codex", vec!["exec", "update"]),
+            ("codex", vec!["upgrade"]),
+            ("agy", vec!["-i", "update"]),
+        ] {
+            assert_eq!(parse(tool, &args).unwrap().intent, Intent::New);
+        }
     }
     #[test]
     fn claude_caller_ids_require_the_durable_stdio_protocol() {

@@ -45,6 +45,10 @@ if not args or (args[0].startswith("-") and args[0] not in ("--settings","--outp
         sys.exit()
     print(json.dumps({"home": str(home), "args": args}) if args else "fixture Antigravity TUI")
     sys.exit()
+if args == ["update"]:
+    print("fixture update", file=sys.stderr)
+    print(json.dumps({"home":str(home), "argv":args}))
+    sys.exit(17)
 if args == ["models"]:
     with (home/"models-calls").open("a") as f:
         print(os.getpid(), file=f)

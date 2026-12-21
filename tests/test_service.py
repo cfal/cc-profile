@@ -254,6 +254,36 @@ class Service(unittest.TestCase):
         rows = self.api("GET", "startups?tool=claude")[1]["items"]
         self.assertEqual([r["reason"] for r in rows], ["current_missing", "current", "no_current"])
 
+    def test_updates_require_default_without_allocating_a_chat_or_advancing_rotation(self):
+        self.api("PUT", "settings", {"routing_mode":"round_robin"})
+        for tool, verbs in [("claude", ["update", "upgrade"]), ("codex", ["update"])]:
+            first = self.account(tool, tool+"-first")
+            default = self.account(tool, tool+"-default")
+            self.account(tool, tool+"-after-default")
+            alias = self.root / tool
+            alias.symlink_to(LAUNCHER)
+            for verb in verbs:
+                denied = self.cli(tool, verb)
+                self.assertNotEqual(denied.returncode, 0)
+                self.assertIn("Set a default account", denied.stderr)
+                self.assertEqual(denied.stdout, "")
+            self.api("PATCH", f"accounts/{default['id']}", {"revision":default["revision"],
+                     "proxy_mode":"custom", "proxy_url":"http://proxy.invalid:8080"})
+            self.assertEqual(self.api("PUT", "current/"+tool, {"config_id":default["id"]})[0], 200)
+            for verb in verbs:
+                for cmd in ([LAUNCHER, tool, verb], [alias, verb]):
+                    result = subprocess.run(cmd, env=self.env, cwd=self.root, capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    out = json.loads(result.stdout)
+                    self.assertEqual((out["argv"], out["home"], out["proxy"]),
+                                     ([verb], default["home"], "http://proxy.invalid:8080/"))
+            rows = self.api("GET", "startups?tool="+tool)[1]["items"]
+            self.assertEqual([(r["intent"], r["reason"], r["config_id"], r["native_id"]) for r in rows],
+                             [("misc", "current", default["id"], None)] * (2 * len(verbs))
+                             + [("misc", "no_current", None, None)] * len(verbs))
+            self.assertEqual(self.api("GET", "sessions?tool="+tool)[1]["items"], [])
+            self.assertEqual(json.loads(self.cli(tool).stdout)["home"], first["home"])
+
     def test_dashboard_filters_disabled_startups_before_pagination(self):
         self.assertNotEqual(self.cli("claude", "-p", "--settings=fixture").returncode, 0)
         archived = self.account("claude", "archived")
