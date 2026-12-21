@@ -23,7 +23,8 @@ PY
 mkdir -p artifacts
 archive="artifacts/cc-profile-$target.tar.gz"
 tar -czf "$archive" -C "target/$target/release" ccp ccpd \
-    -C "$PWD/web" LUCIDE-LICENSE.txt -C "$PWD/packaging" ccpd.service
+    -C "$PWD/web" LUCIDE-LICENSE.txt -C "$PWD/packaging" ccpd.service \
+    -C "$PWD/crates/ccp-providers" CODEXBAR-LICENSE.txt
 
 smoke=$(mktemp -d)
 trap 'rm -rf "$smoke"' EXIT

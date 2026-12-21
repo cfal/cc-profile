@@ -1,6 +1,12 @@
 //! Read-only provider monitoring. No profile, login, storage or scheduling dependencies.
+mod fireworks;
+mod glm;
 mod http;
 mod metrics;
+mod moonshot;
+mod registry;
+mod together;
+pub use registry::{PROVIDERS, lookup};
 
 use async_trait::async_trait;
 use serde::Serialize;
