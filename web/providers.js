@@ -1,15 +1,19 @@
 // Cards and forms are driven by the Rust descriptors. Only the daemon contacts providers.
-const money = (amount, currency) => new Intl.NumberFormat(undefined, {
-  style: "currency", currency, maximumFractionDigits: 9,
+const money = (amount, currency, balance = false) => new Intl.NumberFormat(undefined, {
+  style: "currency", currency,
+  currencyDisplay: currency === "CNY" ? "narrowSymbol" : "symbol",
+  ...(balance
+    ? {minimumFractionDigits: 2, maximumFractionDigits: 2, roundingMode: "floor"}
+    : {maximumFractionDigits: 9}),
 }).format(amount);
 const count = value => new Intl.NumberFormat(undefined, {maximumFractionDigits: 6}).format(value);
 const compact = new Intl.NumberFormat("en-US", {notation: "compact", maximumFractionDigits: 1});
 // Compact notation stops at trillions. Bound larger counters as well.
 const tokens = value => value >= 1e15 ? Number(value).toExponential(1) : compact.format(value);
 
-function metricText(v, percent, formatCount = count) {
+function metricText({id, value: v}, percent, formatCount = count) {
   switch (v.type) {
-    case "money": return money(v.amount, v.currency);
+    case "money": return money(v.amount, v.currency, id === "balance" || id === "owed");
     case "percentage": return percent(v.used_pct) + " used";
     case "count": return formatCount(v.value) + " " + v.unit;
     case "quota": return formatCount(v.used) + " / " + formatCount(v.limit) + " " + v.unit;
@@ -78,8 +82,8 @@ export function mountProviders(root, {
     const {value, label, presentation, reset_at_ms: reset} = item;
     if (presentation.kind === "table") return usageTable(item);
     const isTokens = value.unit === "tokens";
-    const formatted = metricText(value, percent, isTokens ? tokens : count);
-    const title = isTokens ? metricText(value, percent) : null;
+    const formatted = metricText(item, percent, isTokens ? tokens : count);
+    const title = isTokens ? metricText(item, percent) : null;
     if (presentation.kind === "bar") {
       const used = value.type === "percentage" ? value.used_pct : 100 * (value.used ?? value.spent) / value.limit;
       const remaining = presentation.direction === "remaining";

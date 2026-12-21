@@ -1007,18 +1007,19 @@ class Panel(unittest.TestCase):
             self.assertEqual(service.api("POST", "providers", {"provider": provider, "config": config})[0], 201)
         data = service.api("GET", "providers")[1]
         now = 1893456000000
-        def metric(label, kind, presentation, period=None, reset=None, **values):
-            return {"label":label, "presentation":{"kind":presentation, "direction":"remaining"},
+        def metric(label, kind, presentation, period=None, reset=None, metric_id=None, **values):
+            return {"id":metric_id, "label":label, "presentation":{"kind":presentation, "direction":"remaining"},
                     "value":{"type":kind, **values}, "period":period, "reset_at_ms":reset}
         metrics = [
             [metric("Available balance", "money", "hero", amount="42.35", currency="USD"),
              metric("Cash", "money", "row", amount="32.35", currency="USD"),
              metric("Vouchers", "money", "row", amount="10", currency="USD")],
-            [metric("Account balance", "money", "hero", amount="128.5", currency="CNY"),
+            [metric("Account balance", "money", "hero", metric_id="balance", amount="128.509999999", currency="CNY"),
              metric("5-hour · Credits", "quota", "bar", reset=now+7200000, used="280", limit="1000", unit="credits"),
              metric("Weekly · Tokens", "quota", "bar", reset=now+345600000,
                     used="200000000", limit="2200000000", unit="tokens")],
-            [metric("Rated spend", "money", "hero", "30 days through yesterday", amount="0", currency="USD"),
+            [metric("Rated spend", "money", "hero", "30 days through yesterday", metric_id="spend_USD",
+                    amount="0.00125", currency="USD"),
              metric("Usage", "usage", "table", currency="USD", rows=[
                  {"period":"today", "spend":"0.15"}, {"period":"week", "spend":"0.15"},
                  {"period":"month", "spend":"0.15"},
@@ -1037,7 +1038,7 @@ class Panel(unittest.TestCase):
             [metric("5-hour", "quota", "bar", reset=now+3600000, used="8", limit="100", unit="units"),
              metric("Weekly", "percentage", "bar", reset=now+86400000, used_pct=85),
              metric("Extra Usage this month", "budget", "row", spent="1.25", limit="12.34", currency="CNY")],
-            [metric("Prepaid remaining", "money", "hero", amount="16.75", currency="USD"),
+            [metric("Prepaid remaining", "money", "hero", metric_id="balance", amount="16.759999", currency="USD"),
              metric("Usage", "usage", "table", currency="USD", rows=[
                  {"period":"today", "tokens":0, "spend":"0.00"},
                  {"period":"week", "tokens":None, "spend":None},
@@ -1055,6 +1056,8 @@ class Panel(unittest.TestCase):
             def intercept(route):
                 checks.append(route.request.post_data_json)
                 data["items"][1]["reading"].update(stale=True, error="Connection failed.")
+                metrics[6][0] = metric("Amount owed", "money", "hero", metric_id="owed",
+                                       amount="0.299999999999999999", currency="USD")
                 route.fulfill(json={"queued": 1})
             page.route("**/api/v1/providers", lambda route: route.fulfill(json=data))
             page.route("**/api/v1/providers/refresh", intercept)
@@ -1069,7 +1072,7 @@ class Panel(unittest.TestCase):
             expect(bigmodel.locator(".quota-meta .pill")).to_have_count(0)
             expect(section.get_by_role("heading", name="Moonshot AI", exact=True)).to_be_visible()
             expect(section).to_contain_text("$0.00")
-            expect(section).to_contain_text("¥128.50")
+            expect(bigmodel.locator(".metric-hero strong")).to_have_text("¥128.50")
             expect(section).to_contain_text("72% left")
             bar = section.get_by_role("progressbar", name="5-hour · Credits remaining")
             expect(bar).to_have_attribute("value", "72")
@@ -1080,7 +1083,7 @@ class Panel(unittest.TestCase):
             expect(section.get_by_role("link")).to_have_count(0)
             expect(section.get_by_role("button")).to_have_count(8)
             deep = section.get_by_role("region", name="DeepInfra")
-            expect(deep).to_contain_text("$16.75")
+            expect(deep.locator(".metric-hero strong")).to_have_text("$16.75")
             usage = deep.get_by_role("table", name="Usage in UTC")
             expect(usage.get_by_role("columnheader")).to_have_text(["Period (UTC)", "Tokens", "Spend"])
             expect(usage.get_by_role("rowheader")).to_have_text(["Today", "This week", "This month", "Last 30 days"])
@@ -1091,12 +1094,13 @@ class Panel(unittest.TestCase):
             expect(together.get_by_role("columnheader")).to_have_text(["Period (UTC)", "Spend", "Prepaid"])
             expect(together.get_by_role("cell").last).to_have_text("$9.85")
             fireworks = section.get_by_role("region", name="Fireworks AI")
+            expect(fireworks.locator(".metric-hero strong")).to_have_text("$0.00125")
             expect(fireworks.get_by_role("columnheader")).to_have_text(["Period (UTC)", "Spend"])
             expect(fireworks.get_by_role("rowheader").last).to_have_text("Last 30 days")
             kimi = section.get_by_role("region", name="Kimi Code")
             expect(kimi).to_contain_text("92% left")
             expect(kimi).to_contain_text("15% left")
-            expect(kimi).to_contain_text("¥1.25 / CN¥12.34")
+            expect(kimi.locator(".metric-row strong")).to_have_text("¥1.25 / ¥12.34")
             native = page.get_by_role("region", name="Account quotas").locator(".quota-card")
             for width in (820, 1240):
                 page.set_viewport_size({"width":width, "height":900})
@@ -1109,6 +1113,7 @@ class Panel(unittest.TestCase):
             expect(section).to_contain_text("Connection failed.")
             expect(section).to_contain_text("Stale")
             expect(bigmodel.get_by_role("heading")).to_have_text("BigModel (max)")
+            expect(deep.locator(".metric-hero strong")).to_have_text("$0.29")
             expect(bar).to_have_class("stale-meter")
             expect(query).to_have_value("unfinished")
             self.assertEqual(checks, [{"id":data["items"][1]["id"],"revision":1}])
