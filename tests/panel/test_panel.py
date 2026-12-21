@@ -1014,10 +1014,10 @@ class Panel(unittest.TestCase):
             [metric("Available balance", "money", "hero", amount="42.35", currency="USD"),
              metric("Cash", "money", "row", amount="32.35", currency="USD"),
              metric("Vouchers", "money", "row", amount="10", currency="USD")],
-            [metric("Account balance", "money", "hero", metric_id="balance", amount="128.509999999", currency="CNY"),
-             metric("5-hour · Credits", "quota", "bar", reset=now+7200000, used="280", limit="1000", unit="credits"),
+            [metric("5-hour · Credits", "quota", "bar", reset=now+7200000, used="280", limit="1000", unit="credits"),
              metric("Weekly · Tokens", "quota", "bar", reset=now+345600000,
-                    used="200000000", limit="2200000000", unit="tokens")],
+                    used="200000000", limit="2200000000", unit="tokens"),
+             metric("Account balance", "money", "hero", metric_id="balance", amount="128.509999999", currency="CNY")],
             [metric("Rated spend", "money", "hero", "30 days through yesterday", metric_id="spend_USD",
                     amount="0.00125", currency="USD"),
              metric("Usage", "usage", "table", currency="USD", rows=[
@@ -1070,6 +1070,9 @@ class Panel(unittest.TestCase):
             bigmodel = section.get_by_role("region", name="BigModel")
             expect(bigmodel.get_by_role("heading")).to_have_text("BigModel (max)")
             expect(bigmodel.locator(".quota-meta .pill")).to_have_count(0)
+            expect(bigmodel.locator(".quota strong, .metric-hero > div")).to_have_text([
+                "5-hour · Credits", "Weekly · Tokens", "Account balance",
+            ])
             expect(section.get_by_role("heading", name="Moonshot AI", exact=True)).to_be_visible()
             expect(section).to_contain_text("$0.00")
             expect(bigmodel.locator(".metric-hero strong")).to_have_text("¥128.50")

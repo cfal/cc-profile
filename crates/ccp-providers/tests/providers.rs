@@ -263,7 +263,7 @@ async fn glm_quota_keeps_precise_counts_and_only_plausible_resets() {
 }
 
 #[tokio::test]
-async fn bigmodel_reads_quota_and_available_balance_from_the_same_origin() {
+async fn bigmodel_lists_plan_limits_before_the_available_balance() {
     let money =
         json!({"success":true,"code":200,"data":{"availableBalance":12.34,"balance":15.00}});
     let r = run(
@@ -274,9 +274,13 @@ async fn bigmodel_reads_quota_and_available_balance_from_the_same_origin() {
     .await
     .unwrap();
     assert_eq!(r["plan"], "Pro");
-    assert_eq!(r["items"][0]["value"]["amount"], "12.34");
-    assert_eq!(r["items"][0]["value"]["currency"], "CNY");
-    assert_eq!(r["items"].as_array().unwrap().len(), 4);
+    let items = r["items"].as_array().unwrap();
+    assert_eq!(items[0]["label"], "5-hour · Tokens");
+    assert_eq!(items[1]["label"], "Weekly · Credits");
+    assert_eq!(items.len(), 4);
+    let balance = items.last().unwrap();
+    assert_eq!(balance["value"]["amount"], "12.34");
+    assert_eq!(balance["value"]["currency"], "CNY");
 }
 
 #[tokio::test]

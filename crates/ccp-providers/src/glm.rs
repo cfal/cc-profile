@@ -83,7 +83,7 @@ impl Provider for Glm {
         // The console balance is optional and specific to BigModel CN personal accounts.
         if cn {
             match balance(ctx.http).await {
-                Ok(item) => snapshot.items.insert(0, item),
+                Ok(item) => snapshot.items.push(item),
                 Err(e) if snapshot.items.is_empty() => return Err(e),
                 Err(ProviderError::Network) => snapshot.warnings.push(
                     "Could not reach BigModel for the CNY balance. Check the network or proxy.",
