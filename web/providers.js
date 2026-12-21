@@ -41,7 +41,7 @@ function providerList(data) {
 }
 
 export function mountProviders(root, {
-  api, el, btn, pill, refreshControl, percent,
+  api, el, btn, pill, refreshControl, percent, nameDisplay,
   scheduleVisible, cancelTask, resetTime, quotaTime, updateQuotaTimes,
 }) {
   const grid = el("div", {class: "quota-grid"});
@@ -106,13 +106,20 @@ export function mountProviders(root, {
   }
 
   function card(a, descriptor) {
-    const name = providerName(a, descriptor);
-    const check = refreshControl("Refresh " + name, () => refresh({id: a.id, revision: a.revision}));
+    const check = refreshControl("Refresh " + descriptor.name, () => refresh({id: a.id, revision: a.revision}));
     const body = el("div", {class: "quota-body"});
     const title = el("span");
-    const section = el("section", {class: "quota-card provider-card", "aria-label": name},
-      el("div", {class: "sectionhead"}, el("h3", {}, title, a.label && el("span", {class: "quota-name"}, a.label)),
-        check.button), body);
+    const label = a.label && el("span", {class: "quota-name"});
+    const section = el("section", {class: "quota-card provider-card", "aria-label": descriptor.name},
+      el("div", {class: "sectionhead"}, el("h3", {}, title, label), check.button), body);
+    if (label) nameDisplay.bind(section, hidden => {
+      label.hidden = hidden;
+      label.textContent = hidden ? "" : a.label;
+      const name = hidden ? descriptor.name : providerName(a, descriptor);
+      section.setAttribute("aria-label", name);
+      check.button.title = "Refresh " + name;
+      check.button.setAttribute("aria-label", check.button.title);
+    });
     let last;
     function update(r) {
       check.update(r.loading);

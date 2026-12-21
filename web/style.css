@@ -905,7 +905,7 @@ dialog .error {
   background: var(--wash);
   padding: 10px 20px;
 }
-@media (max-width: 1080px) {
+@media (max-width: 1140px) {
   .bar,
   main {
     padding-inline: 16px;
@@ -968,6 +968,12 @@ dialog .error {
   }
   .actions {
     max-width: 100%;
+  }
+}
+@media (max-width: 350px) {
+  .bar {
+    padding-inline: 8px;
+    column-gap: 4px;
   }
 }
 @media (max-width: 540px) {

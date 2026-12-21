@@ -6,6 +6,7 @@ const main = $("#main"),
   dialog = $("#dialog"),
   form = $("#form");
 const names = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
+const hideNamesKey = "ccp_hide_dashboard_names";
 const themeKey = "ccp_theme";
 const themeButton = $("#theme");
 const themeModes = {
@@ -298,8 +299,8 @@ const passwordInput = (name, autocomplete, props = {}) => el("input", {
 function passwordForm() {
   resetDialog?.close();
   resetAttempts.clear();
-  dashboard = null;
-  $("#dashboard-refresh")?.remove();
+  closeDashboard();
+  sessionStorage.removeItem(hideNamesKey);
   selectedIdentity = null;
   accountQuota = null;
   accountRefresh = null;
@@ -398,6 +399,8 @@ async function loadPreferences(container) {
     });
     const hide = el("input", {type: "checkbox", checked: saved.hide_agy_claude_gpt_limits,
       "aria-describedby": "limits-hint"});
+    const hideNames = el("input", {type: "checkbox", checked: saved.hide_names_in_dashboard,
+      "aria-describedby": "names-hint"});
     const save = el("button", {type: "submit", class: "primary", disabled: true}, "Save settings");
     const error = el("p", {class: "error", role: "alert", hidden: true});
     function changes() {
@@ -407,25 +410,28 @@ async function loadPreferences(container) {
       }
       if (Object.keys(modesChanged).length) patch.routing_modes = modesChanged;
       if (hide.checked !== saved.hide_agy_claude_gpt_limits) patch.hide_agy_claude_gpt_limits = hide.checked;
+      if (hideNames.checked !== saved.hide_names_in_dashboard) patch.hide_names_in_dashboard = hideNames.checked;
       return patch;
     }
     const dirty = () => { save.disabled = !Object.keys(changes()).length; };
     const preferences = el("form", {class: "preferences", onchange: dirty, onsubmit: async (e) => {
       e.preventDefault();
       if (save.disabled) return;
-      save.disabled = hide.disabled = true;
+      save.disabled = hide.disabled = hideNames.disabled = true;
       for (const {control} of modes) control.disabled = true;
       error.hidden = true;
       try {
         saved = await api("settings", "PUT", changes());
         for (const {tool, control} of modes) control.value = saved.routing_modes[tool];
         hide.checked = saved.hide_agy_claude_gpt_limits;
+        hideNames.checked = saved.hide_names_in_dashboard;
+        if (hideNames.checked) sessionStorage.removeItem(hideNamesKey);
         if (container.isConnected) notice("Settings saved.");
       } catch (err) {
         error.textContent = err.message;
         error.hidden = false;
       } finally {
-        hide.disabled = false;
+        hide.disabled = hideNames.disabled = false;
         for (const {control} of modes) control.disabled = false;
         dirty();
       }
@@ -436,6 +442,9 @@ async function loadPreferences(container) {
       el("h2", {}, "Quota display"),
       el("label", {class: "switch"}, hide, "Hide Antigravity Claude and GPT limits"),
       el("p", {class: "caption", id: "limits-hint"}, "Applies to Dashboard and Accounts. Routing still checks these limits."),
+      el("label", {class: "switch"}, hideNames, "Hide names in dashboard"),
+      el("p", {class: "caption", id: "names-hint"},
+        "Hide account and provider labels on the dashboard in all browsers. When off, use the eye button to hide them in this tab."),
       error, save);
     container.replaceChildren(preferences);
   } catch (err) {
@@ -519,7 +528,7 @@ function evidenceLabel(evidence) {
   if (evidence === "codex_listed") return "Listed by Codex";
   return simple(evidence);
 }
-async function logs(view, params, ver, enter) {
+async function logs(view, params, ver) {
   const sessions = view === "sessions",
     t = params.get("tool") || "",
     id = params.get("config_id") || "",
@@ -531,10 +540,11 @@ async function logs(view, params, ver, enter) {
   const [page, profiles, prefs] = await Promise.all([
     api(endpoint),
     loadProfiles(),
-    !sessions && enter && api("settings"),
+    !sessions && !dashboard && api("settings"),
   ]);
   if (ver !== version) return;
   if (prefs) hideAgyLimits = prefs.hide_agy_claude_gpt_limits;
+  const nameDisplay = !sessions && (dashboard?.nameDisplay || dashboardNames(prefs.hide_names_in_dashboard));
   function filter(k, v) {
     const next = Object.fromEntries(params);
     next[k] = v;
@@ -551,8 +561,17 @@ async function logs(view, params, ver, enter) {
       location.replace("#dashboard" + (params.size ? "?" + params : ""));
       return;
     }
-    return chooser("config_id", "Config",
-      [["", "All"], ...configs.map(c => [c.id, t ? c.label : names[c.tool] + " / " + c.label])], id);
+    const picker = chooser("config_id", "Config", [["", "All"], ...configs.map(c => [c.id, ""])], id);
+    const options = $("select", picker).options;
+    function labelConfigs(hidden) {
+      configs.forEach((c, i) => {
+        const label = hidden ? "Account #" + c.id : c.label;
+        options[i + 1].textContent = t ? label : names[c.tool] + " / " + label;
+      });
+    }
+    if (sessions) labelConfigs(false);
+    else nameDisplay.bind(picker, labelConfigs);
+    return picker;
   }
   let byConfig = configPicker(profiles);
   if (!byConfig) return;
@@ -575,12 +594,12 @@ async function logs(view, params, ver, enter) {
   );
   if (!sessions) {
     if (dashboard) dashboard.draw(profiles);
-    else dashboard = openDashboard(profiles);
+    else dashboard = openDashboard(profiles, nameDisplay);
   }
   const root = sessions ? main : dashboard.log;
   const results = el("div");
   root.replaceChildren(filters, results);
-  const showPage = logTable(results, view, params);
+  const showPage = logTable(results, view, params, nameDisplay);
   showPage(page);
   if (sessions) return;
 
@@ -609,7 +628,7 @@ async function logs(view, params, ver, enter) {
     el("h2", {id: "logs-heading"}, "Startup logs"), refresh.button));
   startClock(guard(() => refresh.run(true)));
 }
-function logTable(root, view, params) {
+function logTable(root, view, params, nameDisplay) {
   const sessions = view === "sessions";
   const table = el("table", {class: "records", role: "table"}),
     head = el("tr"),
@@ -633,8 +652,10 @@ function logTable(root, view, params) {
               class: "aslink",
               onclick: () => go("accounts", { tool: row.tool, id: row.config_id }),
             },
-            row.label,
+            sessions && row.label,
           );
+    if (!sessions && row.config_id != null)
+      nameDisplay.bind(cfg, hidden => { cfg.textContent = hidden ? "Account #" + row.config_id : row.label; });
     const uid = row.native_id,
       alias = names[row.tool],
       unknownSession = !uid && row.state === "routed" &&
@@ -1006,14 +1027,15 @@ function checkResetProfile(profiles) {
   if (resetDialog && !profiles.some(c => c.id === resetDialog.id && c.revision === resetDialog.revision))
     resetDialog.close();
 }
-function openResetGrants(c) {
+function openResetGrants(c, hideName) {
   if (resetDialog) return;
   const token = sessionToken, route = location.hash, base = "accounts/" + c.id;
   const heading = el("h2", {id: "reset-title"}, "Earned resets"),
     body = el("div", {"aria-live": "polite"}), footer = el("footer"),
     box = el("dialog", {class: "grant-dialog", "aria-labelledby": "reset-title", "aria-describedby":"reset-profile"},
       el("div", {class: "dialog-head"}, heading),
-      el("div", {class: "fields"}, el("p", {id: "reset-profile"}, "Codex / " + c.label + " (#" + c.id + ")"), body), footer);
+      el("div", {class: "fields"}, el("p", {id: "reset-profile"},
+        "Codex", !hideName && " / " + c.label, " (#" + c.id + ")"), body), footer);
   const close = () => { if (box.open) box.close(); },
     cancel = btn("Close", close);
   const view = {id: c.id, revision: c.revision, close};
@@ -1161,12 +1183,19 @@ function openResetGrants(c) {
     });
   }
 }
-function quotaCard(c, {showProfile = false, refreshed = render} = {}) {
+function quotaCard(c, {nameDisplay, refreshed = render} = {}) {
+  const showProfile = !!nameDisplay;
   const route = location.hash;
   const provider = showProfile && text("", "provider-name");
   const accountName = showProfile && text("", "quota-name");
   const link = showProfile && el("a", {class: "quota-link", href: "#accounts?tool=" + c.tool + "&id=" + c.id},
     provider, accountName);
+  function showName(hidden) {
+    accountName.hidden = hidden;
+    accountName.textContent = hidden ? "" : c.label;
+    link.setAttribute("aria-label", names[c.tool] + (hidden ? " #" + c.id : " / " + c.label));
+  }
+  if (link) nameDisplay.bind(link, showName);
   let displayedQuota;
   const refresh = refreshControl("Refresh quota", async () => {
     await api("accounts/" + c.id + "/quota/refresh", "POST", {});
@@ -1177,12 +1206,13 @@ function quotaCard(c, {showProfile = false, refreshed = render} = {}) {
   const resetLabel = c.tool === "codex" && el("span");
   const resets = resetLabel && btn(resetLabel, () => {
     if (section.isConnected && (showProfile ? locationState().view === "dashboard" : location.hash === route))
-      openResetGrants(c);
+      openResetGrants(c, nameDisplay?.hidden);
   }, "layers");
   const section = el("section", {class: "quota-card"}, el("div", {class: "sectionhead"},
     el("h3", {}, link || "Quota & resets"), refresh.button), body,
     resets && el("div", {class: "quota-footer"}, credits, resets));
   function update(profile) {
+    const renamed = c.label !== profile.label;
     c = profile;
     if (link) {
       const label = providerLabel(c);
@@ -1192,10 +1222,7 @@ function quotaCard(c, {showProfile = false, refreshed = render} = {}) {
         if (plan) link.setAttribute("aria-description", "Plan: " + plan);
         else link.removeAttribute("aria-description");
       }
-      if (accountName.textContent !== profile.label) {
-        accountName.textContent = profile.label;
-        link.setAttribute("aria-label", names[profile.tool] + " / " + profile.label);
-      }
+      if (renamed) showName(nameDisplay.hidden);
     }
     // Only the refresh button changes while a check is in progress.
     const {loading, ...reading} = profile.quota;
@@ -1221,7 +1248,41 @@ function quotaCard(c, {showProfile = false, refreshed = render} = {}) {
   update(c);
   return {section, update};
 }
-function openDashboard(profiles) {
+function dashboardNames(alwaysHide) {
+  if (alwaysHide) {
+    sessionStorage.removeItem(hideNamesKey);
+    return {hidden: true, bind: (_, update) => update(true)};
+  }
+  let hidden = sessionStorage.getItem(hideNamesKey) === "1";
+  // Update the mounted controls in place without storing names in the DOM
+  // or keeping old rows and cards alive after a poll replaces them.
+  const bindings = new WeakMap();
+  function bind(node, update) {
+    node.dataset.dashboardName = "";
+    bindings.set(node, update);
+    update(hidden);
+  }
+  const button = ib("", "eye", () => {
+    hidden = !hidden;
+    if (hidden) sessionStorage.setItem(hideNamesKey, "1");
+    else sessionStorage.removeItem(hideNamesKey);
+    syncButton();
+    for (const node of main.querySelectorAll("[data-dashboard-name]")) bindings.get(node)(hidden);
+  });
+  function syncButton() {
+    button.title = hidden ? "Show names in dashboard" : "Hide names in dashboard";
+    button.setAttribute("aria-label", button.title);
+    $("use", button).setAttribute("href", "/icons.svg#" + (hidden ? "eye-off" : "eye"));
+  }
+  syncButton();
+  return {bind, button, get hidden() { return hidden; }};
+}
+function closeDashboard() {
+  dashboard?.nameDisplay.button?.remove();
+  $("#dashboard-refresh")?.remove();
+  dashboard = null;
+}
+function openDashboard(profiles, nameDisplay) {
   const grid = el("div", {class: "quota-grid"});
   const cards = new Map();
   const empty = el("p", {}, "No profiles yet. ", el("a", {href: "#accounts"}, "Add a profile"));
@@ -1234,11 +1295,12 @@ function openDashboard(profiles) {
   all.button.id = "dashboard-refresh";
   all.button.append(text("Refresh all", "refresh-label"));
   $(".header-actions").prepend(all.button);
+  if (nameDisplay.button) all.button.after(nameDisplay.button);
   const log = el("section", {id: "startup-logs", "aria-labelledby": "logs-heading"});
   const other = el("section", {id: "other-providers", "aria-labelledby": "providers-heading"});
   main.replaceChildren(overview, other, log);
   mountProviders(other, {
-    api, el, btn, pill, refreshControl, percent,
+    api, el, btn, pill, refreshControl, percent, nameDisplay,
     scheduleVisible, cancelTask, resetTime, quotaTime, updateQuotaTimes,
   });
 
@@ -1278,7 +1340,7 @@ function openDashboard(profiles) {
       const card = cards.get(c.id);
       if (card) card.update(c);
       else {
-        const added = quotaCard(c, {showProfile: true, refreshed: read});
+        const added = quotaCard(c, {nameDisplay, refreshed: read});
         cards.set(c.id, added);
         grid.insertBefore(added.section, grid.children[i] || null);
       }
@@ -1287,7 +1349,7 @@ function openDashboard(profiles) {
   }
   draw(profiles);
   if (cards.size) scheduleVisible("quota", guard(() => all.run(true)));
-  return {log, draw, read, matches};
+  return {log, draw, read, matches, nameDisplay};
 }
 // A poll or full Accounts refresh may overlap a cancel/retry. Only use a
 // status read taken after the latest action in this tab has settled.
@@ -1618,10 +1680,7 @@ async function render() {
     accountQuota = null;
     accountRefresh = null;
   }
-  if (view !== "dashboard") {
-    dashboard = null;
-    $("#dashboard-refresh")?.remove();
-  }
+  if (view !== "dashboard") closeDashboard();
   lastView = view;
   $("nav").hidden = false;
   $(".logout").hidden = authDisabled;
@@ -1641,7 +1700,7 @@ async function render() {
         api, el, btn, ib, field, select, modal, proxyFields, proxyModes, pill, guard, go, render, datum, empty, providerTabs,
       }));
     } else if (view === "settings") await settings(ver);
-    else await logs(view, params, ver, enter);
+    else await logs(view, params, ver);
   } catch (err) {
     if (ver !== version || !main.contains(loadingIndicator)) throw err;
     lastView = "";

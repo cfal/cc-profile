@@ -62,4 +62,7 @@
   <rect x="9" y="2" width="6" height="6" rx="1" />
   <path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" />
   <path d="M12 12V8" />
+</symbol><symbol id="eye" viewBox="0 0 24 24"><path d="M2 12Q6 5 12 5t10 7q-4 7-10 7T2 12Z" />
+  <circle cx="12" cy="12" r="3" />
+</symbol><symbol id="eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18M9 5.4Q10.4 5 12 5q6 0 10 7-1 1.8-2.3 3.1M6 6.9Q3.8 8.8 2 12q4 7 10 7 3.5 0 6-2M10 10a3 3 0 0 0 4 4" />
 </symbol></svg>

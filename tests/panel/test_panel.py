@@ -907,6 +907,98 @@ class Panel(unittest.TestCase):
             expect(page.get_by_role("heading", name="No providers yet")).to_be_visible()
             self.assertEqual(service.api("GET", "providers")[1]["items"], [])
 
+    def test_dashboard_eye_hides_labels_through_refresh_and_reload(self):
+        service = self.start_service()
+        claude = service.account("claude", "PrivateClaude")
+        codex = service.account("codex", "PrivateCodex")
+        self.assertEqual(service.cli("claude", "fixture").returncode, 0)
+        self.assertEqual(service.api("POST", "providers", {
+            "provider":"zai", "label":"PrivateProvider", "config":{"api_key":"fixture"},
+        })[0], 201)
+        data = service.api("GET", "providers")[1]
+        provider, = data["items"]
+        provider["reading"].update(stale=False, snapshot={"plan":"Pro", "items":[], "warnings":[]})
+        with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
+            page = browser.new_page()
+            page.route("**/api/v1/providers", lambda route: route.fulfill(json=data))
+            page.route("**/api/v1/providers/refresh", lambda route: route.fulfill(json={"queued":0}))
+            page.route("**/resets/list", lambda route: route.fulfill(json={"grants":[], "details_available":True}))
+            self.open_grant_page(page, service, f"dashboard?config_id={claude['id']}")
+            eye = page.get_by_role("button", name="Hide names in dashboard")
+            card = page.locator(".provider-card")
+            logs = page.locator("#startup-logs")
+            expect(card).to_have_attribute("aria-label", "Z.ai / PrivateProvider")
+            expect(logs.get_by_role("button", name="PrivateClaude")).to_be_visible()
+            for width in (320, 1081, 1240):
+                page.set_viewport_size({"width":width, "height":820})
+                self.check_layout(page, f"dashboard-eye-{width}")
+                self.assertTrue(eye.evaluate("""b => b.previousElementSibling.id === 'dashboard-refresh' &&
+                    b.nextElementSibling.id === 'theme' &&
+                    b.getBoundingClientRect().top <= document.querySelector('.brand').getBoundingClientRect().bottom"""))
+            eye.press("Space")
+            show = page.get_by_role("button", name="Show names in dashboard")
+            expect(show).to_be_focused()
+            expect(card.get_by_role("heading")).to_have_text("Z.ai (Pro)")
+            expect(card.get_by_role("button")).to_have_attribute("title", "Refresh Z.ai")
+            expect(logs.get_by_role("button", name=f"Account #{claude['id']}")).to_be_visible()
+            expect(logs.get_by_role("combobox", name="Config")).to_have_value(str(claude["id"]))
+            self.assertNotIn("Private", page.locator("main").inner_html())
+            self.assertFalse(service.api("GET", "settings")[1]["hide_names_in_dashboard"])
+            page.get_by_role("button", name="Use reset").click()
+            expect(page.locator("#reset-profile")).to_have_text(f"Codex (#{codex['id']})")
+            page.get_by_role("button", name="Close", exact=True).click()
+            provider.update(label="PrivateRename", revision=provider["revision"]+1)
+            provider["reading"]["snapshot"]["plan"] = "Max"
+            card.get_by_role("button").click()
+            expect(card.get_by_role("heading")).to_have_text("Z.ai (Max)")
+            logs.get_by_role("button", name="Startup details").click()
+            expect(logs.get_by_role("button", name="Startup details", expanded=True)).to_be_visible()
+            self.assertNotIn("Private", page.locator("main").inner_html())
+            page.reload()
+            expect(card.get_by_role("heading")).to_have_text("Z.ai (Max)")
+            self.assertNotIn("Private", page.locator("main").inner_html())
+            show.click()
+            expect(card.get_by_role("button")).to_have_attribute("title", "Refresh Z.ai / PrivateRename")
+            expect(page.get_by_role("link", name="Codex / PrivateCodex")).to_be_visible()
+            expect(logs.get_by_role("button", name="PrivateClaude")).to_be_visible()
+
+    def test_saved_dashboard_name_setting_removes_eye_only_on_dashboard(self):
+        service = self.start_service()
+        service.account("claude", "PrivateAccount")
+        self.assertEqual(service.api("POST", "providers", {
+            "provider":"zai", "label":"PrivateProvider", "config":{"api_key":"fixture"},
+        })[0], 201)
+        with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
+            page = browser.new_page()
+            page.route("**/api/v1/providers/refresh", lambda route: route.fulfill(json={"queued":0}))
+            self.open_grant_page(page, service, "settings")
+            hide = page.get_by_role("checkbox", name="Hide names in dashboard")
+            eye = page.get_by_role("banner").get_by_role("button", name=re.compile("names in dashboard"))
+            save = page.get_by_role("button", name="Save settings")
+            expect(hide).not_to_be_checked()
+            hide.check()
+            save.click()
+            expect(page.get_by_text("Settings saved.")).to_be_visible()
+            page.get_by_role("link", name="Dashboard").click()
+            page.wait_for_selector(".provider-card")
+            page.reload()
+            expect(page.locator(".provider-card h3")).to_have_text("Z.ai")
+            expect(page.locator(".quota-link")).to_have_text("Claude")
+            expect(eye).to_have_count(0)
+            self.assertNotIn("Private", page.locator("main").inner_html())
+            for view, label in (("Accounts", "PrivateAccount"), ("Providers", "PrivateProvider")):
+                page.get_by_role("link", name=view, exact=True).click()
+                expect(page.locator(".account-list")).to_contain_text(label)
+                expect(eye).to_have_count(0)
+            page.get_by_role("link", name="Settings").click()
+            expect(hide).to_be_checked()
+            hide.uncheck()
+            with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/settings")):
+                save.click()
+            page.get_by_role("link", name="Dashboard").click()
+            expect(eye).to_have_accessible_name("Hide names in dashboard")
+            expect(page.locator(".quota-name")).to_have_text(["PrivateAccount", "PrivateProvider"])
+
     def test_dashboard_drops_disabled_provider_cards_on_refresh(self):
         service = self.start_service()
         for label in ("Work", "Personal"):
