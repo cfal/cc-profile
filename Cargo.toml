@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 default-run = "ccpd"
 
+[workspace]
+members = ["crates/ccp-providers"]
+default-members = [".", "crates/ccp-providers"]
+
 [dependencies]
 argon2 = "0.5"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
