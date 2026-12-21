@@ -961,7 +961,7 @@ class Panel(unittest.TestCase):
     def test_provider_metrics_stay_separate_from_routing_and_startup_filters(self):
         service = self.start_service()
         self.enabled_profile(service, "codex")
-        for provider in ("moonshot", "bigmodel", "fireworks", "zai", "together", "kimi"):
+        for provider in ("moonshot", "bigmodel", "fireworks", "zai", "together", "kimi", "deepinfra"):
             config = {"api_key": "fixture"}
             if provider == "moonshot":
                 config["region"] = "global"
@@ -985,6 +985,12 @@ class Panel(unittest.TestCase):
             [metric("5-hour", "quota", "bar", reset=now+3600000, used="8", limit="100", unit="units"),
              metric("Weekly", "percentage", "bar", reset=now+86400000, used_pct=85),
              metric("Extra Usage this month", "budget", "row", spent="1.25", limit="12.34", currency="CNY")],
+            [metric("Prepaid remaining", "money", "hero", amount="16.75", currency="USD"),
+             metric("Usage", "usage", "table", currency="USD", rows=[
+                 {"period":"today", "tokens":0, "spend":"0.00"},
+                 {"period":"week", "tokens":None, "spend":None},
+                 {"period":"month", "tokens":1234567, "spend":"3.25"},
+             ])],
         ]
         for a, values in zip(data["items"], metrics):
             a["reading"].update(stale=False, success_ms=now, snapshot={
@@ -1009,7 +1015,13 @@ class Panel(unittest.TestCase):
             expect(bar).to_have_attribute("value", "72")
             expect(section).to_contain_text("280 / 1,000 credits used")
             expect(section.get_by_role("link")).to_have_count(0)
-            expect(section.get_by_role("button")).to_have_count(7)
+            expect(section.get_by_role("button")).to_have_count(8)
+            deep = section.get_by_role("region", name="DeepInfra")
+            expect(deep).to_contain_text("$16.75")
+            usage = deep.get_by_role("table", name="Usage in UTC")
+            expect(usage.get_by_role("columnheader")).to_have_text(["Period (UTC)", "Tokens", "Spend"])
+            expect(usage.get_by_role("rowheader")).to_have_text(["Today", "This week", "This month"])
+            expect(usage.get_by_role("cell")).to_have_text(["0", "$0.00", "—", "—", "1,234,567", "$3.25"])
             kimi = section.get_by_role("region", name="Kimi Code")
             expect(kimi).to_contain_text("92% left")
             expect(kimi).to_contain_text("15% left")
@@ -1031,6 +1043,7 @@ class Panel(unittest.TestCase):
             page.emulate_media(color_scheme="dark")
             page.set_viewport_size({"width": 320, "height": 740})
             self.check_layout(page, "providers-mobile")
+            self.assertTrue(deep.evaluate("card => card.scrollWidth <= card.clientWidth"))
 
     def test_dashboard_quotas_above_independent_startup_filters(self):
         service = self.start_service()

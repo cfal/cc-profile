@@ -1,4 +1,5 @@
 //! Read-only provider monitoring. No profile, login, storage or scheduling dependencies.
+mod deepinfra;
 mod fireworks;
 mod glm;
 mod http;

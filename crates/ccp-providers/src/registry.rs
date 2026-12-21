@@ -7,6 +7,7 @@ use serde_json::Value;
 pub static PROVIDERS: &[&dyn Provider] = &[
     &crate::fireworks::Fireworks,
     &crate::together::Together,
+    &crate::deepinfra::DeepInfra,
     &crate::moonshot::Moonshot,
     &crate::kimi::KimiCode,
     &crate::glm::Glm::BigModel,

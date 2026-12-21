@@ -29,6 +29,15 @@ async fn run(
     fields: &[(&str, &str)],
     requests: Vec<(&str, Result<Value>)>,
 ) -> Result<Value> {
+    run_at(id, fields, requests, 1735689600).await
+}
+
+async fn run_at(
+    id: &str,
+    fields: &[(&str, &str)],
+    requests: Vec<(&str, Result<Value>)>,
+    timestamp: i64,
+) -> Result<Value> {
     let provider = lookup(id).unwrap();
     let mut config = Config::from([("api_key".into(), "fixture-key".into())]);
     for (key, value) in fields {
@@ -40,7 +49,7 @@ async fn run(
         .fetch(&FetchContext {
             http: &http,
             config: &config,
-            now: OffsetDateTime::from_unix_timestamp(1735689600).unwrap(),
+            now: OffsetDateTime::from_unix_timestamp(timestamp).unwrap(),
         })
         .await;
     assert!(http.0.lock().unwrap().is_empty());
@@ -358,5 +367,136 @@ async fn fireworks_discovers_one_account_and_sums_rated_costs_by_currency() {
         run("fireworks", &[("account_slug", "../other")], vec![])
             .await
             .is_err()
+    );
+}
+
+const DEEP_BALANCE: &str = "https://api.deepinfra.com/payment/checklist?compute_owed=true";
+const DEEP_MONTH: &str = "https://api.deepinfra.com/payment/usage?from=current";
+const NEW_YEAR_WEEK: &str = "https://api.deepinfra.com/payment/usage?from=1735516800&to=1735689600";
+
+#[tokio::test]
+async fn deepinfra_splits_a_week_across_years_and_counts_only_billed_tokens() {
+    let checklist = json!({"stripe_balance":-20, "recent":3.25, "limit":100,
+        "scoped_credits":[{"remaining_cents":6000}], "billing_email":"private@example.com"});
+    let january = json!({"period":"2025.01","total_cost":123,"items":[
+        {"pricing_type":"input_tokens","units":1200}, {"pricing_type":"output_tokens","units":45},
+        {"pricing_type":"time","units":2400},{"pricing_type":"discount","units":-3}
+    ]});
+    let december = json!({"period":"2024.12","interval":{"fr":1735516800000_i64},
+        "total_cost":85,"items":[{"pricing_type":"tokens","units":100}]});
+    let snapshot = run(
+        "deepinfra",
+        &[],
+        vec![
+            (DEEP_BALANCE, Ok(checklist)),
+            (DEEP_MONTH, Ok(json!({"months":[january]}))),
+            (NEW_YEAR_WEEK, Ok(json!({"months":[january,december]}))),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(snapshot["warnings"], json!([]));
+    assert!(!snapshot.to_string().contains("private"));
+    let items = &snapshot["items"];
+    assert_eq!(
+        items[0]["value"],
+        json!({"type":"money","amount":"16.75","currency":"USD"})
+    );
+    assert_eq!(items[1]["presentation"]["kind"], "table");
+    assert_eq!(
+        items[1]["value"]["rows"],
+        json!([
+            {"period":"today","spend":"1.23","tokens":1245,"prepaid":null},
+            {"period":"week","spend":"2.08","tokens":1345,"prepaid":null},
+            {"period":"month","spend":"1.23","tokens":1245,"prepaid":null},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn deepinfra_rejects_a_full_month_returned_for_a_shorter_period() {
+    // Wednesday, 2025-01-08 noon UTC
+    let week = "https://api.deepinfra.com/payment/usage?from=1736121600&to=1736337600";
+    let day = "https://api.deepinfra.com/payment/usage?from=1736294400&to=1736337600";
+    let monthly = json!({"months":[{"period":"2025.01","total_cost":1200,
+        "interval":{"fr":1735689600000_i64},"items":[{"pricing_type":"unknown","units":500}]}]});
+    let daily = json!({"months":[{"period":"2025.01","total_cost":0,
+        "interval":{"fr":1736294400000_i64},"items":[{"pricing_type":"tokens","units":0}]}]});
+    let snapshot = run_at(
+        "deepinfra",
+        &[],
+        vec![
+            (DEEP_BALANCE, Ok(json!({"stripe_balance":-1,"recent":3.5}))),
+            (DEEP_MONTH, Ok(monthly.clone())),
+            (week, Ok(monthly)),
+            (day, Ok(daily)),
+        ],
+        1736337600,
+    )
+    .await
+    .unwrap();
+    assert_eq!(snapshot["items"][0]["label"], "Amount owed");
+    assert_eq!(snapshot["items"][0]["value"]["amount"], "2.5");
+    let rows = &snapshot["items"][1]["value"]["rows"];
+    assert_eq!(rows[0]["tokens"], 0);
+    assert_eq!(rows[0]["spend"], "0.00");
+    assert!(rows[1]["spend"].is_null());
+    assert_eq!(rows[2]["spend"], "12.00");
+    assert!(rows[2]["tokens"].is_null());
+    assert_eq!(snapshot["warnings"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn deepinfra_distinguishes_missing_credit_zero_and_billing_permissions() {
+    let snapshot = run(
+        "deepinfra",
+        &[],
+        vec![
+            (DEEP_BALANCE, Ok(json!({"stripe_balance":-6}))),
+            (
+                DEEP_MONTH,
+                Ok(json!({"months":[{"period":"2025.01","total_cost":10}]})),
+            ),
+            (NEW_YEAR_WEEK, Err(ProviderError::Network)),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(snapshot["items"][0]["value"]["type"], "usage");
+    assert_eq!(snapshot["items"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["warnings"][0], "Prepaid balance unavailable.");
+    let zero = run(
+        "deepinfra",
+        &[],
+        vec![
+            (DEEP_BALANCE, Ok(json!({"stripe_balance":-5,"recent":5}))),
+            (DEEP_MONTH, Err(ProviderError::Unauthorized)),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(zero["items"][0]["value"]["amount"], "0");
+    assert!(
+        zero["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("billing:read")
+    );
+    let denied = run(
+        "deepinfra",
+        &[],
+        vec![(DEEP_BALANCE, Err(ProviderError::Unauthorized))],
+    )
+    .await
+    .unwrap_err();
+    assert!(denied.message().contains("billing:read"));
+    assert_eq!(
+        run(
+            "deepinfra",
+            &[],
+            vec![(DEEP_BALANCE, Err(ProviderError::RateLimited))]
+        )
+        .await,
+        Err(ProviderError::RateLimited)
     );
 }

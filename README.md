@@ -86,10 +86,13 @@ Use **Providers → Add provider** to track usage independently of chat routing.
 | --- | --- | --- |
 | Fireworks AI | Rated spend over the last 30 days | Specify the account slug if the key sees multiple accounts. |
 | Together AI | Organization spend for completed hours this month, including the prepaid portion when reported | Use an organization key. Project keys cannot read organization billing. |
+| DeepInfra | Net prepaid credit or amount owed, account spending and identifiable billed tokens | Use a key with `billing:read` permission. The balance accounts for uninvoiced usage and excludes promotional credits. |
 | Moonshot AI | Prepaid balance in CNY or USD, plus cash and vouchers when reported | Use a Moonshot Open Platform key. Choose **China (CNY)** or **International (USD)**. Enter a new key when changing regions. |
 | Kimi Code | Five-hour and weekly quotas, resets, monthly limits and Extra Usage when reported | Use a Kimi Code subscription key for China. Keep prepaid Moonshot accounts separate. |
 | BigModel | CNY balance and personal GLM Coding Plan limits when available | Use a mainland China key. Prepaid-only accounts can show just the balance. |
 | Z.ai | Personal GLM Coding Plan limits and resets | Use an international key. |
+
+Usage tables cover today, this week starting Monday, and this month in UTC. The periods overlap. A dash means the provider did not supply a usable reading. **Spend** covers billed usage. **Prepaid** shows the portion paid from prepaid credit when the provider identifies it.
 
 **Dashboard → Other providers** checks for stale readings when opened and every five minutes while visible. Refresh one card or the entire section at any time, even during an automatic retry delay. A failed check marks the last reading stale. Restarting `ccpd` clears these readings.
 
