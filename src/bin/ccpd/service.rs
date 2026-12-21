@@ -300,6 +300,15 @@ pub fn web(s: Shared) -> Router {
             }),
         )
         .route(
+            "/providers.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../../../web/providers.js"),
+                )
+            }),
+        )
+        .route(
             "/favicon.ico",
             get(|| async {
                 (

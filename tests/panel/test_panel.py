@@ -361,7 +361,7 @@ class Panel(unittest.TestCase):
             count = 0
             refresh.click()
             expect(none).to_be_disabled()
-            expect(page.locator(".quota-grid")).to_contain_text("All reported limits are hidden in Settings")
+            expect(page.get_by_role("region", name="Account quotas")).to_contain_text("All reported limits are hidden in Settings")
             page.get_by_role("link", name="Codex / Work").click()
             expect(page.locator(".detail").get_by_role("button", name="No resets", exact=True)).to_be_disabled()
             page.get_by_role("link", name="Dashboard").click()
@@ -833,6 +833,108 @@ class Panel(unittest.TestCase):
             expect(config.locator("option")).to_have_text(["All", "Claude / Archived"])
             expect(page.get_by_role("link", name="Claude / Archived")).to_be_visible()
             expect(logs.get_by_title(history[1]["native_id"])).to_be_visible()
+
+    def test_provider_accounts_use_catalog_and_redacted_connection_controls(self):
+        service = self.start_service()
+        with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
+            page = browser.new_page(viewport={"width": 390, "height": 840})
+            checks = []
+            def intercept(route):
+                checks.append(route.request.post_data_json)
+                route.fulfill(json={"queued": 0})
+            page.route("**/api/v1/providers/refresh", intercept)
+            self.open_grant_page(page, service, "dashboard")
+            section = page.get_by_role("region", name="Other providers")
+            section.get_by_role("button", name="Add provider").click()
+            dialog = page.get_by_role("dialog")
+            provider = dialog.get_by_role("combobox", name="Provider", exact=True)
+            expect(dialog.get_by_label("Account slug")).to_be_visible()
+            provider.select_option("moonshot")
+            expect(dialog.get_by_label("Account slug")).to_have_count(0)
+            dialog.get_by_label("Region").select_option("cn")
+            dialog.get_by_label("API key").fill("private-fixture")
+            dialog.get_by_label("Label", exact=True).fill("Work")
+            dialog.get_by_label("Proxy mode").select_option("custom")
+            dialog.get_by_label("Proxy URL").fill("http://me:password@127.0.0.1:1")
+            dialog.get_by_role("button", name="Add provider").click()
+            edit = section.get_by_role("button", name="Edit Moonshot AI / Work")
+            expect(edit).to_be_visible()
+            edit.click()
+            expect(provider).to_be_disabled()
+            expect(dialog.get_by_label("API key")).to_have_value("")
+            expect(dialog.get_by_label("Proxy URL")).to_have_attribute("placeholder", "http://127.0.0.1:1/")
+            expect(dialog.get_by_label("Region")).to_have_value("cn")
+            self.assertEqual(checks, [{"stale_only": True}])
+            dialog.get_by_label("Proxy mode").select_option("direct")
+            dialog.get_by_label("Enable monitoring").uncheck()
+            dialog.get_by_role("button", name="Save changes").click()
+            expect(section).to_contain_text("Monitoring paused")
+            account = service.api("GET", "providers")[1]["items"][0]
+            self.assertEqual(account["proxy_mode"], "direct")
+            self.assertIsNone(account["proxy_url"])
+            section.get_by_role("button", name="Remove Moonshot AI / Work").click()
+            dialog.get_by_role("button", name="Remove").click()
+            expect(section.locator(".provider-card")).to_have_count(0)
+            self.assertEqual(service.api("GET", "providers")[1]["items"], [])
+
+    def test_provider_metrics_stay_separate_from_routing_and_startup_filters(self):
+        service = self.start_service()
+        for provider in ("moonshot", "bigmodel", "fireworks", "zai", "together"):
+            config = {"api_key": "fixture"}
+            if provider == "moonshot":
+                config["region"] = "global"
+            self.assertEqual(service.api("POST", "providers", {"provider": provider, "config": config})[0], 201)
+        data = service.api("GET", "providers")[1]
+        now = 1893456000000
+        def metric(label, kind, presentation, period=None, reset=None, **values):
+            return {"label":label, "presentation":{"kind":presentation, "direction":"remaining"},
+                    "value":{"type":kind, **values}, "period":period, "reset_at_ms":reset}
+        metrics = [
+            [metric("Available balance", "money", "hero", amount="42.35", currency="USD"),
+             metric("Cash", "money", "row", amount="32.35", currency="USD"),
+             metric("Vouchers", "money", "row", amount="10", currency="USD")],
+            [metric("Account balance", "money", "hero", amount="128.5", currency="CNY"),
+             metric("5-hour · Credits", "quota", "bar", reset=now+7200000, used="280", limit="1000", unit="credits"),
+             metric("Weekly · Tokens", "percentage", "bar", reset=now+345600000, used_pct=62)],
+            [metric("Rated spend", "money", "hero", "Last 30 days", amount="0", currency="USD")],
+            [metric("5-hour · Tokens", "percentage", "bar", reset=now+5400000, used_pct=55),
+             metric("Weekly · Tokens", "percentage", "bar", reset=now+259200000, used_pct=18)],
+            [metric("Organization spend", "money", "hero", "2030-01 UTC · completed hours", amount="18.72", currency="USD")],
+        ]
+        for a, values in zip(data["items"], metrics):
+            a["reading"].update(stale=False, success_ms=now, snapshot={
+                "items": values, "warnings": [], "plan": "Pro" if a["provider"] in ("bigmodel","zai") else None})
+        with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
+            page = browser.new_page(viewport={"width": 1240, "height": 900}, locale="en-US")
+            page.clock.set_fixed_time("2030-01-01T00:00:00Z")
+            checks = []
+            def intercept(route):
+                checks.append(route.request.post_data_json)
+                data["items"][1]["reading"].update(stale=True, error="Connection failed.")
+                route.fulfill(json={"queued": 1})
+            page.route("**/api/v1/providers", lambda route: route.fulfill(json=data))
+            page.route("**/api/v1/providers/refresh", intercept)
+            self.open_grant_page(page, service, "dashboard")
+            section = page.get_by_role("region", name="Other providers")
+            expect(section).to_contain_text("$42.35")
+            expect(section).to_contain_text("$0.00")
+            expect(section).to_contain_text("¥128.50")
+            expect(section).to_contain_text("72% left")
+            bar = section.get_by_role("progressbar", name="5-hour · Credits remaining")
+            expect(bar).to_have_attribute("value", "72")
+            expect(section).to_contain_text("280 / 1,000 credits used")
+            self.check_layout(page, "providers")
+            query = page.get_by_role("searchbox")
+            query.fill("unfinished")
+            section.get_by_role("button", name="Refresh BigModel", exact=True).click()
+            expect(section).to_contain_text("Connection failed.")
+            expect(section).to_contain_text("Stale")
+            expect(bar).to_have_class("stale-meter")
+            expect(query).to_have_value("unfinished")
+            self.assertEqual(checks, [{"id":data["items"][1]["id"],"revision":1}])
+            page.emulate_media(color_scheme="dark")
+            page.set_viewport_size({"width": 320, "height": 740})
+            self.check_layout(page, "providers-mobile")
 
     def test_dashboard_quotas_above_independent_startup_filters(self):
         service = self.start_service()

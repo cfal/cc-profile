@@ -1056,3 +1056,75 @@ dialog .error {
   progress::-webkit-progress-bar, progress::-webkit-progress-value { background: revert; }
   progress::-moz-progress-bar { background: revert; }
 }
+
+#other-providers {
+  margin-top: 28px;
+}
+#other-providers > .sectionhead {
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+#other-providers > p {
+  margin: 0;
+}
+.provider-fields .field:has(+ p) {
+  margin-bottom: 3px;
+}
+.provider-fields p {
+  margin: 0 0 12px;
+}
+.provider-card h3 {
+  font-size: 16px;
+}
+.provider-card .actions {
+  gap: 5px;
+}
+.provider-card .quota-meta {
+  margin-top: 4px;
+}
+.provider-card .last-updated {
+  margin: 0;
+}
+.provider-card .quota-name {
+  font-size: 13px;
+  color: var(--muted);
+}
+.provider-card .caption {
+  display: block;
+}
+.metric-hero, .metric-row {
+  color: var(--muted);
+  margin-top: 12px;
+}
+.metric-hero > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+.metric-hero .caption::before {
+  content: "· ";
+}
+.metric-hero strong {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink);
+  font-size: 26px;
+  letter-spacing: -0.025em;
+}
+.metric-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+}
+.metric-row strong {
+  color: var(--ink);
+}
+.metric-row time {
+  grid-column: 1 / -1;
+}
+.metric-detail:empty {
+  display: none;
+}

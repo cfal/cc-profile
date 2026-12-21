@@ -1,3 +1,5 @@
+import {mountProviders} from "./providers.js";
+
 const $ = (s, root = document) => root.querySelector(s);
 const main = $("#main"),
   loadingIndicator = $(".router-loading"),
@@ -229,7 +231,7 @@ function select(items, val, props = {}) {
   box.value = val;
   return box;
 }
-function modal(heading, fields, submit, fn) {
+function modal(heading, fields, submit, fn, after = render) {
   $(".dialog-head h2", form).textContent = heading;
   $(".fields", form).replaceChildren(...fields);
   const save = $("button[type=submit]", form),
@@ -246,7 +248,7 @@ function modal(heading, fields, submit, fn) {
     try {
       await fn();
       dialog.close();
-      await render();
+      await after();
     } catch (ex) {
       err.textContent = ex.message;
       err.hidden = false;
@@ -255,6 +257,7 @@ function modal(heading, fields, submit, fn) {
     }
   };
   dialog.showModal();
+  return dialog;
 }
 $(".cancel", form).onclick = $(".close", form).onclick = () => dialog.close();
 const copy = async (s) => {
@@ -1239,7 +1242,12 @@ function openDashboard(profiles) {
   all.button.append(text("Refresh all", "refresh-label"));
   $(".header-actions").prepend(all.button);
   const log = el("section", {id: "startup-logs", "aria-labelledby": "logs-heading"});
-  main.replaceChildren(overview, log);
+  const other = el("section", {id: "other-providers", "aria-labelledby": "providers-heading"});
+  main.replaceChildren(overview, other, log);
+  mountProviders(other, {
+    api, el, ib, btn, pill, field, select, modal, proxyFields, refreshControl, percent,
+    scheduleVisible, cancelTask, resetTime, quotaTime, updateQuotaTimes,
+  });
 
   // Quota polling replaces only the meters, never a log filter being edited.
   let seq = 0;
