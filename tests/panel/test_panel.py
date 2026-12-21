@@ -853,6 +853,7 @@ class Panel(unittest.TestCase):
             page.get_by_role("button", name="Add provider").click()
             dialog = page.get_by_role("dialog")
             provider = dialog.get_by_role("combobox", name="Provider", exact=True)
+            expect(dialog.get_by_role("checkbox", name="Enabled", exact=True)).to_be_checked()
             expect(dialog.get_by_label("Account slug")).to_be_visible()
             provider.select_option("moonshot")
             expect(dialog.get_by_label("Account slug")).to_have_count(0)
@@ -879,17 +880,20 @@ class Panel(unittest.TestCase):
             dialog.get_by_label("Proxy mode").select_option("direct")
             dialog.get_by_role("button", name="Save changes").click()
             expect(detail).to_contain_text("Direct connection")
-            detail.get_by_label("Enable monitoring").uncheck()
-            expect(page.locator(".account-row")).to_contain_text("Paused")
+            enabled = detail.get_by_role("checkbox", name="Enabled", exact=True)
+            enabled.uncheck()
+            expect(page.locator(".account-row")).to_contain_text("Disabled")
             self.assertEqual(checks, [])
             account = service.api("GET", "providers")[1]["items"][0]
             self.assertEqual(account["proxy_mode"], "direct")
             self.assertIsNone(account["proxy_url"])
             page.get_by_role("link", name="Dashboard").click()
-            expect(section).to_contain_text("Monitoring paused")
+            expect(section).to_contain_text("No enabled providers.")
+            expect(section.locator(".provider-card")).to_have_count(0)
             expect(section.get_by_role("button")).to_have_count(0)
+            self.assertEqual(checks, [])
             providers.click()
-            detail.get_by_label("Enable monitoring").check()
+            enabled.check()
             expect(page.locator(".account-row")).to_contain_text("Enabled")
             page.get_by_role("link", name="Dashboard").click()
             expect(section.get_by_role("button", name="Refresh Moonshot AI / Work")).to_be_visible()
@@ -900,6 +904,31 @@ class Panel(unittest.TestCase):
             dialog.get_by_role("button", name="Remove").click()
             expect(page.get_by_role("heading", name="No providers yet")).to_be_visible()
             self.assertEqual(service.api("GET", "providers")[1]["items"], [])
+
+    def test_dashboard_drops_disabled_provider_cards_on_refresh(self):
+        service = self.start_service()
+        for label in ("Work", "Personal"):
+            self.assertEqual(service.api("POST", "providers", {
+                "provider":"zai", "label":label, "enabled":label == "Work", "config":{"api_key":"fixture"},
+            })[0], 201)
+        data = service.api("GET", "providers")[1]
+        for account in data["items"]:
+            account["reading"]["stale"] = False
+        with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
+            page = browser.new_page()
+            page.route("**/api/v1/providers", lambda route: route.fulfill(json=data))
+            page.route("**/api/v1/providers/refresh", lambda route: route.fulfill(json={"queued": 0}))
+            self.open_grant_page(page, service, "dashboard")
+            section = page.get_by_role("region", name="Other providers")
+            cards = section.locator(".provider-card")
+            expect(cards).to_have_attribute("aria-label", "Z.ai / Work")
+            expect(cards).to_have_count(1)
+            for account in data["items"]:
+                account["enabled"] = not account["enabled"]
+                account["revision"] += 1
+            section.get_by_role("button", name="Refresh other providers").click()
+            expect(cards).to_have_attribute("aria-label", "Z.ai / Personal")
+            expect(cards).to_have_count(1)
 
     def test_providers_select_filter_and_reopen_account(self):
         service = self.start_service()

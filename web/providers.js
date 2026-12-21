@@ -94,14 +94,13 @@ export function mountProviders(root, {
     const body = el("div", {class: "quota-body"});
     const section = el("section", {class: "quota-card provider-card", "aria-label": name},
       el("div", {class: "sectionhead"}, el("h3", {}, descriptor.name, a.label && el("span", {class: "quota-name"}, a.label)),
-        a.enabled && check.button), body);
+        check.button), body);
     let last;
     function update(r) {
       check.update(r.loading);
       const signature = JSON.stringify(r);
       if (last === signature) return;
       last = signature;
-      if (!a.enabled) return body.replaceChildren(pill("Monitoring paused"));
       const meta = el("div", {class: "quota-meta"});
       if (r.snapshot?.plan) meta.append(pill(r.snapshot.plan, "blue"));
       if (r.success_ms) meta.append(quotaTime(r.success_ms, "last-updated caption"));
@@ -125,16 +124,18 @@ export function mountProviders(root, {
     const checking = enabled.some(a => a.reading.loading);
     all.update(checking, enabled.every(a => a.reading.loading));
     status.removeAttribute("role");
-    status.hidden = !!data.items.length;
-    if (!data.items.length) status.textContent = "Set up balance and usage checks in the Providers tab.";
-    const ids = new Set(data.items.map(a => a.id));
+    status.hidden = !!enabled.length;
+    if (!enabled.length) {
+      status.textContent = data.items.length ? "No enabled providers." : "Set up balance and usage checks in the Providers tab.";
+    }
+    const ids = new Set(enabled.map(a => a.id));
     for (const [id, entry] of cards) {
       if (!ids.has(id)) {
         entry.section.remove();
         cards.delete(id);
       }
     }
-    data.items.forEach((a, i) => {
+    enabled.forEach((a, i) => {
       let entry = cards.get(a.id);
       if (entry?.revision !== a.revision) {
         entry?.section.remove();
@@ -200,7 +201,7 @@ export function providerSettings({catalog, items}, params, {
         "aria-pressed": String(a.id === selected.id), onclick: () => go("providers", {type: filter, id: a.id})},
       a.label && el("span", {class: "provider-name"}, descriptor.name),
       el("span", {class: "row"}, el("strong", {}, a.label || descriptor.name),
-        a.enabled ? pill("Enabled", "green") : pill("Paused")),
+        a.enabled ? pill("Enabled", "green") : pill("Disabled")),
       el("span", {class: "caption"}, proxyModes[a.proxy_mode])));
   }
 
@@ -232,9 +233,9 @@ export function providerSettings({catalog, items}, params, {
       el("div", {class: "actions"}, ib("Edit " + name, "pencil", () => configure(selected)),
         ib("Remove " + name, "x", remove))),
     el("section", {}, el("h3", {}, "Monitoring"),
-      el("label", {class: "switch"}, enabled, "Enable monitoring"),
+      el("label", {class: "switch"}, enabled, "Enabled"),
       el("p", {id: "monitoring-note", class: "caption"},
-        "The dashboard checks for updates every five minutes while visible. Pausing keeps your settings and stops refreshes.")),
+        "The dashboard checks for updates every five minutes while visible. Disabling this provider hides its card and stops refreshes.")),
     el("section", {}, el("h3", {}, "Connection"),
       el("dl", {class: "facts"}, descriptor.fields.map(f => {
         const value = selected.config[f.key];
@@ -272,7 +273,7 @@ export function providerSettings({catalog, items}, params, {
     type.onchange = showFields;
     showFields();
     const controls = [field("Provider", type), field("Label", label), fields, ...connection.controls];
-    if (!account) controls.push(el("label", {class: "switch"}, enabled, "Enable monitoring"));
+    if (!account) controls.push(el("label", {class: "switch"}, enabled, "Enabled"));
     const dialog = modal(account ? "Edit provider" : "Add provider", controls,
       account ? "Save changes" : "Add provider", async () => {
         const config = Object.fromEntries([...inputs].map(([k, input]) => [k, input.value.trim()]));
