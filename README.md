@@ -80,7 +80,7 @@ An account can **Inherit** proxy settings, use a **Custom** proxy, or connect **
 
 ## Monitor other providers
 
-Use **Dashboard → Other providers → Add provider** to track usage independently of chat routing. Enter the provider's API key and choose **Inherit**, **Direct**, or **Custom proxy** for that account. Give accounts with the same provider different labels. These checks run in `ccpd` and require no CodexBar installation.
+Use **Providers → Add provider** to track usage independently of chat routing. Enter the provider's API key and choose **Inherit**, **Direct**, or **Custom proxy** for that account. Give accounts with the same provider different labels. These checks run in `ccpd` and require no CodexBar installation.
 
 | Provider | Dashboard readings | Setup |
 | --- | --- | --- |
@@ -90,7 +90,9 @@ Use **Dashboard → Other providers → Add provider** to track usage independen
 | BigModel | CNY balance and personal GLM Coding Plan limits when available | Use a mainland China key. Prepaid-only accounts can show just the balance. |
 | Z.ai | Personal GLM Coding Plan limits and resets | Use an international key. |
 
-The dashboard checks for stale readings when opened and every five minutes while visible. Use the refresh button on a card or beside **Add provider** to request a check. A failed check marks the last reading stale. Restarting `ccpd` clears these readings. Edit a card to pause monitoring or replace its key. Removing a card deletes its local configuration and leaves the provider account unchanged.
+**Dashboard → Other providers** checks for stale readings when opened and every five minutes while visible. Refresh one card or the entire section at any time, even during an automatic retry delay. A failed check marks the last reading stale. Restarting `ccpd` clears these readings.
+
+Select an account in **Providers** to pause monitoring, edit its connection or replace its key. Pausing keeps the settings and stops both automatic and manual refreshes. Removing a provider deletes its local configuration and leaves the provider account unchanged.
 
 Use a trusted connection to the panel. `ccpd` saves API keys and proxy credentials in plaintext in `providers.json` under the [data directory](docs/reference.md#storage-and-recovery), with file mode `0600`. Protect this file and its backups. The panel hides saved secrets. Leave the key field empty when editing to keep the current key.
 

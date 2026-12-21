@@ -1,4 +1,4 @@
-import {mountProviders} from "./providers.js";
+import {mountProviders, providerSettings} from "./providers.js";
 
 const $ = (s, root = document) => root.querySelector(s);
 const main = $("#main"),
@@ -195,7 +195,7 @@ async function api(path, method = "GET", body, signal) {
 function locationState() {
   const [v, q] = location.hash.slice(1).split("?");
   return {
-    view: ["accounts", "sessions", "settings"].includes(v) ? v : "dashboard",
+    view: ["accounts", "providers", "sessions", "settings"].includes(v) ? v : "dashboard",
     params: new URLSearchParams(q),
   };
 }
@@ -791,15 +791,9 @@ function editDirectory(c) {
   });
   home.focus();
 }
+const proxyModes = {inherit: "Inherit environment", direct: "Direct connection", custom: "Custom proxy"};
 function proxyFields(c) {
-  const mode = select(
-    [
-      ["inherit", "Inherit environment"],
-      ["direct", "Direct connection"],
-      ["custom", "Custom proxy"],
-    ],
-    c?.proxy_mode || "inherit",
-  );
+  const mode = select(Object.entries(proxyModes), c?.proxy_mode || "inherit");
   const proxy = el("input", {
     type: "text",
     autocomplete: "off",
@@ -1245,7 +1239,7 @@ function openDashboard(profiles) {
   const other = el("section", {id: "other-providers", "aria-labelledby": "providers-heading"});
   main.replaceChildren(overview, other, log);
   mountProviders(other, {
-    api, el, ib, btn, pill, field, select, modal, proxyFields, refreshControl, percent,
+    api, el, btn, pill, refreshControl, percent,
     scheduleVisible, cancelTask, resetTime, quotaTime, updateQuotaTimes,
   });
 
@@ -1442,23 +1436,26 @@ function signInPanel(c, initial) {
   return section;
 }
 let accountQuota, accountRefresh, lastProvider;
-async function accounts(params, ver, enter) {
-  const filter = Object.hasOwn(names, params.get("tool")) ? params.get("tool") : "";
-  const tabs = el(
+function providerTabs(entries, filter, choose) {
+  return el(
     "div",
     { class: "segments", role: "group", "aria-label": "Provider" },
-    [["", "All"], ...Object.entries(names)].map(([k, l]) =>
+    [["", "All"], ...entries].map(([k, l]) =>
       el(
         "button",
         {
           type: "button",
           "aria-pressed": String(k === filter),
-          onclick: () => go("accounts", { tool: k }),
+          onclick: () => choose(k),
         },
         l,
       ),
     ),
   );
+}
+async function accounts(params, ver, enter) {
+  const filter = Object.hasOwn(names, params.get("tool")) ? params.get("tool") : "";
+  const tabs = providerTabs(Object.entries(names), filter, tool => go("accounts", {tool}));
   if (!enter && filter !== lastProvider) {
     showLoading("Loading " + (names[filter] || "all") + " accounts", el("div", {class: "account-toolbar"}, tabs));
   }
@@ -1639,7 +1636,12 @@ async function render() {
   if (enter) showLoading("Loading " + viewName);
   try {
     if (view === "accounts") await accounts(params, ver, enter);
-    else if (view === "settings") await settings(ver);
+    else if (view === "providers") {
+      const data = await api("providers");
+      if (ver === version) main.replaceChildren(...providerSettings(data, params, {
+        api, el, btn, ib, field, select, modal, proxyFields, proxyModes, pill, guard, go, render, datum, empty, providerTabs,
+      }));
+    } else if (view === "settings") await settings(ver);
     else await logs(view, params, ver, enter);
   } catch (err) {
     if (ver !== version || !main.contains(loadingIndicator)) throw err;
