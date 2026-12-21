@@ -424,33 +424,78 @@ async fn fireworks_discovers_one_account_and_sums_rated_costs_by_currency() {
 }
 
 const DEEP_BALANCE: &str = "https://api.deepinfra.com/payment/checklist?compute_owed=true";
-const DEEP_MONTH: &str = "https://api.deepinfra.com/payment/usage?from=current";
-const NEW_YEAR_WEEK: &str = "https://api.deepinfra.com/payment/usage?from=1735516800&to=1735689600";
+const NEW_YEAR_MONTH: &str =
+    "https://api.deepinfra.com/payment/usage?from=1735689600&to=1735732800";
+const NEW_YEAR_WEEK: &str = "https://api.deepinfra.com/payment/usage?from=1735516800&to=1735732800";
+
+fn interval(from: i64, to: i64) -> Value {
+    json!({"fr":from * 1000,"to":to * 1000})
+}
+
+#[tokio::test]
+async fn deepinfra_accepts_one_interval_across_months_and_uses_utc_boundaries() {
+    // Monday, Dec 21. A UTC month request can carry the previous billing month label.
+    let now = 1797859014;
+    let month = json!({"period":"2026.11","interval":interval(1796083200,now),"total_cost":123});
+    let today = json!({"period":"2026.12","interval":interval(1797811200,now),"total_cost":20});
+    let rolling = json!({"period":"2026.11","interval":interval(1795305600,now),"total_cost":456,
+        "items":[{"pricing_type":"tokens","units":2200000000_u64}]});
+    let snapshot = run_at(
+        "deepinfra",
+        &[],
+        vec![
+            (DEEP_BALANCE, Ok(json!({"stripe_balance":-10,"recent":0}))),
+            (
+                "https://api.deepinfra.com/payment/usage?from=1796083200&to=1797859014",
+                Ok(json!({"months":[month]})),
+            ),
+            (
+                "https://api.deepinfra.com/payment/usage?from=1797811200&to=1797859014",
+                Ok(json!({"months":[today]})),
+            ),
+            (
+                "https://api.deepinfra.com/payment/usage?from=1795305600&to=1797859014",
+                Ok(json!({"months":[rolling]})),
+            ),
+        ],
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(snapshot["warnings"], json!([]));
+    let rows = &snapshot["items"][1]["value"]["rows"];
+    assert_eq!(rows[0]["spend"], "0.20");
+    assert_eq!(rows[1]["spend"], "0.20");
+    assert_eq!(rows[2]["spend"], "1.23");
+    assert_eq!(rows[3]["spend"], "4.56");
+    assert_eq!(rows[3]["tokens"], 2200000000_u64);
+}
 
 #[tokio::test]
 async fn deepinfra_splits_a_week_across_years_and_counts_only_billed_tokens() {
     let checklist = json!({"stripe_balance":-20, "recent":3.25, "limit":100,
         "scoped_credits":[{"remaining_cents":6000}], "billing_email":"private@example.com"});
-    let january = json!({"period":"2025.01","total_cost":123,"items":[
+    let january = json!({"period":"2025.01","interval":interval(1735689600,1735732800),"total_cost":123,"items":[
         {"pricing_type":"input_tokens","units":1200}, {"pricing_type":"output_tokens","units":45},
         {"pricing_type":"time","units":2400},{"pricing_type":"discount","units":-3}
     ]});
-    let december = json!({"period":"2024.12","interval":{"fr":1735516800000_i64},
+    let december = json!({"period":"2024.12","interval":interval(1735516800,1735689600),
         "total_cost":85,"items":[{"pricing_type":"tokens","units":100}]});
-    let prior = json!({"period":"2024.12","interval":{"fr":1733184000000_i64},
+    let prior = json!({"period":"2024.12","interval":interval(1733184000,1735689600),
         "total_cost":975,"items":[{"pricing_type":"tokens","units":2200000000_u64}]});
-    let snapshot = run(
+    let snapshot = run_at(
         "deepinfra",
         &[],
         vec![
             (DEEP_BALANCE, Ok(checklist)),
-            (DEEP_MONTH, Ok(json!({"months":[january]}))),
+            (NEW_YEAR_MONTH, Ok(json!({"months":[january]}))),
             (NEW_YEAR_WEEK, Ok(json!({"months":[january,december]}))),
             (
-                "https://api.deepinfra.com/payment/usage?from=1733184000&to=1735689600",
+                "https://api.deepinfra.com/payment/usage?from=1733184000&to=1735732800",
                 Ok(json!({"months":[prior,january]})),
             ),
         ],
+        1735732800,
     )
     .await
     .unwrap();
@@ -482,8 +527,8 @@ async fn deepinfra_reuses_the_month_on_its_thirtieth_day() {
         vec![
             (DEEP_BALANCE, Ok(json!({"stripe_balance":-10,"recent":0}))),
             (
-                DEEP_MONTH,
-                Ok(json!({"months":[{"period":"2025.01","total_cost":815}]})),
+                "https://api.deepinfra.com/payment/usage?from=1735689600&to=1738238400",
+                Ok(json!({"months":[{"interval":interval(1735689600,1738238400),"total_cost":815}]})),
             ),
             (
                 "https://api.deepinfra.com/payment/usage?from=1737936000&to=1738238400",
@@ -500,14 +545,12 @@ async fn deepinfra_reuses_the_month_on_its_thirtieth_day() {
 }
 
 #[tokio::test]
-async fn deepinfra_requires_all_three_billing_months_on_march_first() {
-    let march =
-        json!({"period":"2025.03","total_cost":300,"items":[{"pricing_type":"tokens","units":10}]});
-    let february =
-        json!({"period":"2025.02","total_cost":200,"items":[{"pricing_type":"tokens","units":20}]});
-    let january = json!({"period":"2025.01","total_cost":100,"interval":{"fr":1738281600000_i64},
+async fn deepinfra_checks_coverage_across_three_split_months_on_march_first() {
+    let march = json!({"interval":interval(1740787200,1740830400),"total_cost":300,"items":[{"pricing_type":"tokens","units":10}]});
+    let february = json!({"interval":interval(1738368000,1740787200),"total_cost":200,"items":[{"pricing_type":"tokens","units":20}]});
+    let january = json!({"total_cost":100,"interval":interval(1738281600,1738368000),
         "items":[{"pricing_type":"tokens","units":30}]});
-    let week = json!({"period":"2025.02","total_cost":50,"interval":{"fr":1740355200000_i64}});
+    let week = json!({"total_cost":50,"interval":interval(1740355200,1740787200)});
     for complete in [false, true] {
         let mut months = vec![march.clone(), february.clone()];
         if complete {
@@ -518,7 +561,10 @@ async fn deepinfra_requires_all_three_billing_months_on_march_first() {
             &[],
             vec![
                 (DEEP_BALANCE, Ok(json!({"stripe_balance":-10,"recent":0}))),
-                (DEEP_MONTH, Ok(json!({"months":[march]}))),
+                (
+                    "https://api.deepinfra.com/payment/usage?from=1740787200&to=1740830400",
+                    Ok(json!({"months":[march]})),
+                ),
                 (
                     "https://api.deepinfra.com/payment/usage?from=1740355200&to=1740830400",
                     Ok(json!({"months":[march,week]})),
@@ -549,15 +595,18 @@ async fn deepinfra_rejects_a_full_month_returned_for_a_shorter_period() {
     let week = "https://api.deepinfra.com/payment/usage?from=1736121600&to=1736337600";
     let day = "https://api.deepinfra.com/payment/usage?from=1736294400&to=1736337600";
     let monthly = json!({"months":[{"period":"2025.01","total_cost":1200,
-        "interval":{"fr":1735689600000_i64},"items":[{"pricing_type":"unknown","units":500}]}]});
+        "interval":interval(1735689600,1736337600),"items":[{"pricing_type":"unknown","units":500}]}]});
     let daily = json!({"months":[{"period":"2025.01","total_cost":0,
-        "interval":{"fr":1736294400000_i64},"items":[{"pricing_type":"tokens","units":0}]}]});
+        "interval":interval(1736294400,1736337600),"items":[{"pricing_type":"tokens","units":0}]}]});
     let snapshot = run_at(
         "deepinfra",
         &[],
         vec![
             (DEEP_BALANCE, Ok(json!({"stripe_balance":-1,"recent":3.5}))),
-            (DEEP_MONTH, Ok(monthly.clone())),
+            (
+                "https://api.deepinfra.com/payment/usage?from=1735689600&to=1736337600",
+                Ok(monthly.clone()),
+            ),
             (week, Ok(monthly)),
             (day, Ok(daily)),
             (
@@ -582,31 +631,60 @@ async fn deepinfra_rejects_a_full_month_returned_for_a_shorter_period() {
 }
 
 #[tokio::test]
+async fn deepinfra_rejects_gaps_overlaps_and_truncated_ranges() {
+    let start = 1735689600;
+    let end = 1735732800;
+    for (second_start, second_end) in [(start + 59, end), (start + 61, end), (start + 60, end - 1)]
+    {
+        let months = json!([
+            {"interval":interval(start,start + 60),"total_cost":5},
+            {"interval":interval(second_start,second_end),"total_cost":10}
+        ]);
+        let snapshot = run_at(
+            "deepinfra",
+            &[],
+            vec![
+                (DEEP_BALANCE, Ok(json!({"stripe_balance":-10,"recent":0}))),
+                (NEW_YEAR_MONTH, Ok(json!({"months":months}))),
+                (NEW_YEAR_WEEK, Err(ProviderError::Network)),
+            ],
+            end,
+        )
+        .await
+        .unwrap();
+        assert_eq!(snapshot["items"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["items"][0]["id"], "balance");
+    }
+}
+
+#[tokio::test]
 async fn deepinfra_distinguishes_missing_credit_zero_and_billing_permissions() {
-    let snapshot = run(
+    let snapshot = run_at(
         "deepinfra",
         &[],
         vec![
             (DEEP_BALANCE, Ok(json!({"stripe_balance":-6}))),
             (
-                DEEP_MONTH,
-                Ok(json!({"months":[{"period":"2025.01","total_cost":10}]})),
+                NEW_YEAR_MONTH,
+                Ok(json!({"months":[{"interval":interval(1735689600,1735732800),"total_cost":10}]})),
             ),
             (NEW_YEAR_WEEK, Err(ProviderError::Network)),
         ],
+        1735732800,
     )
     .await
     .unwrap();
     assert_eq!(snapshot["items"][0]["value"]["type"], "usage");
     assert_eq!(snapshot["items"].as_array().unwrap().len(), 1);
     assert_eq!(snapshot["warnings"][0], "Prepaid balance unavailable.");
-    let zero = run(
+    let zero = run_at(
         "deepinfra",
         &[],
         vec![
             (DEEP_BALANCE, Ok(json!({"stripe_balance":-5,"recent":5}))),
-            (DEEP_MONTH, Err(ProviderError::Unauthorized)),
+            (NEW_YEAR_MONTH, Err(ProviderError::Unauthorized)),
         ],
+        1735732800,
     )
     .await
     .unwrap();

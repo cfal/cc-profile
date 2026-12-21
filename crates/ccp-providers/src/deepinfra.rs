@@ -6,7 +6,7 @@ use crate::{
 };
 use rust_decimal::Decimal;
 use serde_json::Value;
-use time::Date;
+use time::UtcOffset;
 
 pub struct DeepInfra;
 
@@ -42,8 +42,8 @@ impl Provider for DeepInfra {
 
         // Fetch the month first. Several calendar periods can have the same
         // start, e.g. Monday's day and week. Never issue duplicate requests.
-        let today = ctx.now.date();
-        let month = UsagePeriod::Month.start(today);
+        let today = ctx.now.to_offset(UtcOffset::UTC).date();
+        let to = ctx.now.unix_timestamp();
         let mut totals = BTreeMap::new();
         for period in [
             UsagePeriod::Month,
@@ -55,20 +55,14 @@ impl Provider for DeepInfra {
             if totals.contains_key(&start) {
                 continue;
             }
-            let url = if start == month {
-                format!("{USAGE}?from=current")
-            } else {
-                format!(
-                    "{USAGE}?from={}&to={}",
-                    start.midnight().assume_utc().unix_timestamp(),
-                    ctx.now.unix_timestamp()
-                )
-            };
+            // "current" starts at the provider's billing midnight, which can differ from UTC.
+            let from = start.midnight().assume_utc().unix_timestamp();
+            let url = format!("{USAGE}?from={from}&to={to}");
             let result = ctx
                 .http
                 .get(&url)
                 .await
-                .and_then(|body| usage(&body, start, today));
+                .and_then(|body| usage(body, from, to));
             totals.insert(start, result);
             if matches!(
                 result,
@@ -126,36 +120,34 @@ fn balance(body: Value) -> Result<MetricItem> {
     ))
 }
 
-fn billing_month(date: Date) -> String {
-    format!("{:04}.{:02}", date.year(), date.month() as u8)
-}
-
-// The API splits ranges at month boundaries. A whole-month response to a
-// shorter query must never appear under Today or This week.
-fn usage(body: &Value, start: Date, today: Date) -> Result<(Decimal, Option<u64>)> {
-    let months = body["months"].as_array().ok_or(InvalidResponse)?;
-    let expected = billing_months(start, today);
-    if months.len() != expected.len() {
-        return Err(InvalidResponse);
-    }
+// DeepInfra can return one interval across several months. Its billing
+// month label can also precede the UTC month. Check coverage in milliseconds
+// instead, accepting split intervals only when they tile the requested range.
+fn usage(mut body: Value, from: i64, to: i64) -> Result<(Decimal, Option<u64>)> {
+    let months = body
+        .get_mut("months")
+        .and_then(Value::as_array_mut)
+        .ok_or(InvalidResponse)?;
+    months.sort_unstable_by_key(|part| part["interval"]["fr"].as_i64());
+    let mut cursor = from * 1000;
     let mut cents = 0_i64;
     let mut tokens = Some(0_u64);
-    for date in expected {
-        let period = billing_month(date);
-        let part = months
-            .iter()
-            .find(|m| m["period"] == period)
-            .ok_or(InvalidResponse)?;
-        if date.day() != 1
-            && part["interval"]["fr"].as_i64()
-                != Some(date.midnight().assume_utc().unix_timestamp() * 1000)
-        {
+    for part in months {
+        let interval = &part["interval"];
+        if interval["fr"].as_i64() != Some(cursor) {
             return Err(InvalidResponse);
         }
+        cursor = interval["to"]
+            .as_i64()
+            .filter(|end| *end > cursor)
+            .ok_or(InvalidResponse)?;
         cents = cents
             .checked_add(part["total_cost"].as_i64().ok_or(InvalidResponse)?)
             .ok_or(InvalidResponse)?;
         tokens = tokens.and_then(|n| n.checked_add(token_count(&part["items"])?));
+    }
+    if cursor != to * 1000 || from >= to {
+        return Err(InvalidResponse);
     }
     Ok((Decimal::new(cents, 2), tokens))
 }
