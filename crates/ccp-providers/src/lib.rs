@@ -25,6 +25,7 @@ pub type Result<T> = std::result::Result<T, ProviderError>;
 pub enum ProviderError {
     InvalidConfig(&'static str),
     Unauthorized,
+    PreconditionFailed,
     RateLimited,
     Network,
     Unavailable,
@@ -38,6 +39,9 @@ impl ProviderError {
         match self {
             Self::InvalidConfig(s) | Self::Account(s) => s,
             Self::Unauthorized => "Check the API key and its billing or quota permissions.",
+            Self::PreconditionFailed => {
+                "The provider rejected the request (HTTP 412). Check the account status."
+            }
             Self::RateLimited => "Provider rate limit reached.",
             Self::Network => "Connection failed. Check the network and proxy settings.",
             Self::Unavailable => "The provider could not complete the request.",

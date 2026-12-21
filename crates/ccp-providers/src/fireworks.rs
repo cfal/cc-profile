@@ -36,13 +36,24 @@ struct VisibleAccount {
     name: Option<String>,
 }
 
+// A suspended account can block even account discovery. Keep provider text
+// (which may identify the account) out of the dashboard.
+async fn get(http: &dyn Http, url: &str) -> Result<serde_json::Value> {
+    match http.get(url).await {
+        Err(ProviderError::PreconditionFailed) => Err(Account(
+            "Fireworks blocked this request (HTTP 412). Check Billing for a suspension due to the monthly spending limit or an unpaid invoice.",
+        )),
+        result => result,
+    }
+}
+
 async fn discover(http: &dyn Http) -> Result<String> {
     let mut slug = None;
     let mut seen = HashSet::new();
     let mut url = Url::parse(ACCOUNTS).unwrap();
     loop {
         let page: AccountPage =
-            serde_json::from_value(http.get(url.as_str()).await?).map_err(|_| InvalidResponse)?;
+            serde_json::from_value(get(http, url.as_str()).await?).map_err(|_| InvalidResponse)?;
         for account in page.accounts {
             let name = [account.account_id, account.id, account.name]
                 .into_iter()
@@ -139,7 +150,7 @@ impl Provider for Fireworks {
             );
         }
         url.query_pairs_mut().append_pair("granularity", "DAILY");
-        let body = ctx.http.get(url.as_str()).await?;
+        let body = get(ctx.http, url.as_str()).await?;
         let totals = costs(body["lineItems"].as_array().ok_or(InvalidResponse)?)?;
         let days = daily(&body["usageBuckets"], start, today);
         if totals.is_empty() {

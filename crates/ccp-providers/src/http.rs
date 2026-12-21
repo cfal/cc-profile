@@ -59,6 +59,7 @@ impl Http for HttpClient<'_> {
         match response.status() {
             StatusCode::OK => {}
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(Unauthorized),
+            StatusCode::PRECONDITION_FAILED => return Err(PreconditionFailed),
             StatusCode::TOO_MANY_REQUESTS => return Err(RateLimited),
             _ => return Err(Unavailable),
         }

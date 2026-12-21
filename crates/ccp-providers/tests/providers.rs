@@ -286,6 +286,21 @@ async fn bigmodel_supports_prepaid_only_and_independent_balance_failures() {
 }
 
 #[tokio::test]
+async fn together_explains_key_scope_when_billing_access_is_denied() {
+    let url =
+        "https://api.together.ai/v1/org/billing/usage?month=2025-01&granularity=hour&limit=100";
+    let denied = run(
+        "together",
+        &[],
+        vec![(url, Err(ProviderError::Unauthorized))],
+    )
+    .await
+    .unwrap_err();
+    assert!(denied.message().contains("organization API key"));
+    assert!(denied.message().contains("Project keys"));
+}
+
+#[tokio::test]
 async fn together_follows_encoded_cursor_and_distinguishes_prepaid_spend() {
     let first =
         "https://api.together.ai/v1/org/billing/usage?month=2025-01&granularity=hour&limit=100";
@@ -316,6 +331,21 @@ async fn together_follows_encoded_cursor_and_distinguishes_prepaid_spend() {
 async fn fireworks_discovers_one_account_and_sums_rated_costs_by_currency() {
     let accounts = "https://api.fireworks.ai/v1/accounts";
     let summary = "https://api.fireworks.ai/v1/accounts/my-slug/billing/summary?startTime=2024-12-02T00%3A00%3A00Z&endTime=2025-01-02T00%3A00%3A00Z&granularity=DAILY";
+    for (url, fields) in [
+        (accounts, vec![]),
+        (summary, vec![("account_slug", "my-slug")]),
+    ] {
+        let blocked = run(
+            "fireworks",
+            &fields,
+            vec![(url, Err(ProviderError::PreconditionFailed))],
+        )
+        .await
+        .unwrap_err();
+        assert!(blocked.message().contains("spending limit"));
+        assert!(blocked.message().contains("unpaid invoice"));
+        assert!(!blocked.message().contains("my-slug"));
+    }
     let r = run(
         "fireworks",
         &[],

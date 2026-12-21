@@ -139,7 +139,14 @@ async fn billing(http: &dyn Http, start: Date, granularity: &str) -> Result<Repo
     let mut page = url.clone();
     let mut report = Report::default();
     loop {
-        let body = http.get(page.as_str()).await?;
+        let body = match http.get(page.as_str()).await {
+            Err(ProviderError::Unauthorized) => {
+                return Err(ProviderError::Account(
+                    "Together denied billing access. Use a valid organization API key. Project keys cannot read billing, even for admins.",
+                ));
+            }
+            result => result?,
+        };
         if body["currency"] != "USD" || body["billing_period"] != month {
             return Err(InvalidResponse);
         }
