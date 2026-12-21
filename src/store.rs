@@ -98,14 +98,14 @@ pub fn panel_settings(db: &Connection) -> Result<Value> {
     // Legacy clients can still read a single mode when all agents agree.
     let common = &modes[TOOLS[0]];
     let shared = TOOLS.iter().all(|agent| &modes[*agent] == common);
-    let hide: bool = db.query_row(
-        "SELECT hide_agy_claude_gpt_limits FROM settings WHERE id=1",
+    let (hide_limits, hide_names): (bool, bool) = db.query_row(
+        "SELECT hide_agy_claude_gpt_limits,hide_names_in_dashboard FROM settings WHERE id=1",
         [],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     Ok(
         json!({"routing_modes": modes, "routing_mode": shared.then_some(common),
-              "hide_agy_claude_gpt_limits": hide}),
+              "hide_agy_claude_gpt_limits": hide_limits, "hide_names_in_dashboard": hide_names}),
     )
 }
 
@@ -288,7 +288,7 @@ impl Store {
                 ));
             }
             tx.execute_batch(include_str!("schema.sql"))?;
-        } else if !(1..=20).contains(&v)
+        } else if !(1..=21).contains(&v)
             || !tx
                 .prepare("SELECT 1 FROM pragma_table_info('configs') WHERE name='proxy_url'")?
                 .exists([])?
@@ -384,6 +384,13 @@ impl Store {
         if v < 20 {
             tx.execute_batch(
                 "ALTER TABLE launches ADD COLUMN rejected_option TEXT; PRAGMA user_version=20;",
+            )?;
+        }
+        if v < 21 {
+            tx.execute_batch(
+                "ALTER TABLE settings ADD COLUMN hide_names_in_dashboard INTEGER NOT NULL DEFAULT 0
+                    CHECK(hide_names_in_dashboard IN (0,1));
+                 PRAGMA user_version=21;",
             )?;
         }
         // Older databases know only the device and inode. Pin creation time once,
@@ -497,6 +504,12 @@ impl Store {
                     "hide_agy_claude_gpt_limits" => {
                         db.execute(
                             "UPDATE settings SET hide_agy_claude_gpt_limits=? WHERE id=1",
+                            [value.as_bool().ok_or_else(invalid)?],
+                        )?;
+                    }
+                    "hide_names_in_dashboard" => {
+                        db.execute(
+                            "UPDATE settings SET hide_names_in_dashboard=? WHERE id=1",
                             [value.as_bool().ok_or_else(invalid)?],
                         )?;
                     }

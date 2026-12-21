@@ -47,11 +47,9 @@ fn each_agent_inherits_the_previous_mode_without_moving_its_cursor() {
                 .unwrap();
             assert_eq!(cursor, index + 91);
         }
-        assert!(
-            ccpd::store::panel_settings(&db).unwrap()["hide_agy_claude_gpt_limits"]
-                .as_bool()
-                .unwrap()
-        );
+        let settings = ccpd::store::panel_settings(&db).unwrap();
+        assert_eq!(settings["hide_agy_claude_gpt_limits"], true);
+        assert_eq!(settings["hide_names_in_dashboard"], false);
     }
 }
 
@@ -89,7 +87,7 @@ fn v18_preserves_all_session_evidence_and_allows_only_codex_threads_to_be_codex_
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        20
+        21
     );
     let add = "INSERT INTO sessions(tool,native_id,owner,evidence,workspace,bound_ms) VALUES(?,'new',?,'codex_listed','/list',12)";
     for (tool, owner) in [("agy", 3), ("claude", 1), ("codex", 3)] {

@@ -803,7 +803,8 @@ class Service(unittest.TestCase):
             self.assertEqual(self.api(method,"settings",{"routing_mode":"priority"},{"X-CCP-Session":""})[0],403)
         default = "earliest_expiry_most_remaining"
         self.assertEqual(self.api("GET","settings")[:2],(200,{"routing_mode":default,
-            "routing_modes":dict.fromkeys(("claude","codex","agy"), default), "hide_agy_claude_gpt_limits":True}))
+            "routing_modes":dict.fromkeys(("claude","codex","agy"), default), "hide_agy_claude_gpt_limits":True,
+            "hide_names_in_dashboard":False}))
         for mode in ["most_remaining","least_remaining","earliest_expiry_most_remaining","earliest_expiry_least_remaining","round_robin","priority"]:
             body = {"routing_mode":mode}
             self.assertEqual(self.api("PUT","settings",body)[:2],(200,body))
@@ -836,15 +837,18 @@ class Service(unittest.TestCase):
     def test_agent_settings_are_partial_atomic_and_persisted(self):
         choices = {"claude":"priority", "codex":"most_remaining", "agy":"least_remaining"}
         hide = "hide_agy_claude_gpt_limits"
+        names = "hide_names_in_dashboard"
         self.assertEqual(self.api("PUT","settings",{"routing_modes":choices})[0], 200)
         self.assertEqual(self.api("PUT","settings",{hide:False})[0], 200)
+        self.assertEqual(self.api("PUT","settings",{names:True})[0], 200)
         choices["codex"] = "round_robin"
-        expected = {"routing_modes":choices, hide:False, "routing_mode":None}
+        expected = {"routing_modes":choices, hide:False, names:True, "routing_mode":None}
         self.assertEqual(self.api("PUT","settings",{"routing_modes":{"codex":"round_robin"}})[:2], (200,expected))
         for invalid in [{"routing_modes":v} for v in (
                 {}, None, [], {"unknown":"priority"}, {"agy":None}, {"codex":"earliest_expiry"},
                 {"claude":"most_remaining", "codex":True})] + [
                 {hide:True,"routing_modes":{"claude":"invalid"}}, {hide:1}, {hide:"false"}, {hide:None},
+                {names:False,"routing_modes":{"claude":"invalid"}}, {names:1}, {names:"false"}, {names:None},
                 {"routing_mode":"priority","routing_modes":choices}, {"wrong":True}]:
             self.assertEqual(self.api("PUT","settings",invalid)[0], 400, invalid)
             self.assertEqual(self.api("GET","settings")[1], expected)
@@ -854,7 +858,8 @@ class Service(unittest.TestCase):
         self.assertEqual(self.api("GET","settings")[1], expected)
         self.assertEqual(self.api("PUT","settings",{"routing_mode":"round_robin"})[0], 200)
         self.assertEqual(self.api("GET","settings")[1],
-                         {"routing_modes":dict.fromkeys(choices,"round_robin"), "routing_mode":"round_robin", hide:False})
+                         {"routing_modes":dict.fromkeys(choices,"round_robin"), "routing_mode":"round_robin",
+                          hide:False, names:True})
 
     def test_concurrent_codex_launches_wait_for_one_refresh_before_choosing(self):
         from concurrent.futures import ThreadPoolExecutor

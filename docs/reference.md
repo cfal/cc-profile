@@ -81,7 +81,7 @@ Both expiry modes use dated windows before positive undated windows, then rotate
 
 **Most quota remaining** and **Least quota remaining** compare capacity without considering expiry. **Round robin** cycles through eligible profiles; **Highest priority** uses the numeric priority set in Accounts (0 to 100; higher wins).
 
-The panel API exposes these preferences at `/api/v1/settings`. A `GET` returns `routing_modes` keyed by `claude`, `codex` and `agy`, plus the boolean `hide_agy_claude_gpt_limits`. A `PUT` updates only the supplied fields and agents in one transaction. For example, `{"routing_modes":{"codex":"priority"}}` changes Codex alone. For older clients, `routing_mode` on reads is the shared mode or `null` when they differ. A `PUT` with only `routing_mode` still sets all three.
+The panel API exposes these preferences at `/api/v1/settings`. A `GET` returns `routing_modes` keyed by `claude`, `codex` and `agy`, plus the booleans `hide_agy_claude_gpt_limits` and `hide_names_in_dashboard`. The latter defaults to `false` and controls dashboard display only. The API still returns account labels. A `PUT` updates only the supplied fields and agents in one transaction. For example, `{"routing_modes":{"codex":"priority"}}` changes Codex alone. For older clients, `routing_mode` on reads is the shared mode or `null` when they differ. A `PUT` with only `routing_mode` still sets all three.
 
 When only one account for the provider is enabled and its registered directory is present, new chats and one-shots use it in every mode. CCP neither reads cached quota nor starts or waits for a quota check, even if the dashboard shows 0%. The native CLI decides whether the request can proceed.
 
