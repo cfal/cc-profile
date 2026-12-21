@@ -37,8 +37,25 @@ export function mountProviders(root, {
   const caption = value => el("span", {class: "caption"}, value);
   const retrying = r => r.retry_ms > Date.now();
 
+  function usageTable({label, period, value: {currency, rows}}) {
+    const periods = {today: "Today", week: "This week", month: "This month"};
+    const columns = [["tokens", "Tokens"], ["spend", "Spend"], ["prepaid", "Prepaid"]]
+      .filter(([key]) => rows.some(row => row[key] != null));
+    return el("div", {class: "provider-usage"},
+      el("table", {"aria-label": label + " in UTC"},
+        el("thead", {}, el("tr", {}, el("th", {scope: "col"}, "Period (UTC)"),
+          columns.map(([, title]) => el("th", {scope: "col"}, title)))),
+        el("tbody", {}, rows.map(row => el("tr", {},
+          el("th", {scope: "row"}, periods[row.period]),
+          columns.map(([key]) => el("td", {}, row[key] == null
+            ? el("span", {"aria-label": "Unavailable"}, "—")
+            : key === "tokens" ? count(row[key]) : money(row[key], currency))))))),
+      period && caption(period));
+  }
+
   function metric(item, stale) {
     const {value, label, presentation, reset_at_ms: reset} = item;
+    if (presentation.kind === "table") return usageTable(item);
     const formatted = metricText(value, percent);
     if (presentation.kind === "bar") {
       const used = value.type === "percentage" ? value.used_pct : 100 * (value.used ?? value.spent) / value.limit;

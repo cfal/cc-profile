@@ -1123,3 +1123,29 @@ dialog .error {
 .metric-detail:empty {
   display: none;
 }
+.provider-usage {
+  margin-top: 12px;
+  overflow-x: auto;
+}
+.provider-usage :is(th, td) {
+  padding: 6px 3px;
+  font-size: 13px;
+  text-align: right;
+  white-space: nowrap;
+}
+.provider-usage th:first-child {
+  text-align: left;
+  padding-left: 0;
+}
+.provider-usage th {
+  background: transparent;
+}
+.provider-usage tbody th {
+  font-weight: 500;
+}
+.provider-usage tbody :is(th, td) {
+  border-top: 1px solid var(--line);
+}
+.provider-usage .caption {
+  margin-top: 3px;
+}
