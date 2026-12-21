@@ -177,6 +177,7 @@ version = "0.1.2"
 dependencies = [
  "argon2",
  "axum",
+ "ccp-providers",
  "http-body-util",
  "hyper",
  "hyper-util",

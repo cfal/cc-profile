@@ -35,6 +35,7 @@ pub struct App {
     pub state_dir: PathBuf,
     pub auth: Auth,
     pub quotas: super::quotas::Jobs,
+    pub providers: super::providers::Monitors,
     pub logins: super::device_login::Logins,
     pub identity_slots: tokio::sync::Semaphore,
     pub acp_listing: Arc<tokio::sync::Semaphore>,
@@ -332,6 +333,15 @@ pub fn web(s: Shared) -> Router {
         .route("/api/v1/session", get(auth::session))
         .route("/api/v1/settings", get(settings).put(set_settings))
         .route("/api/v1/versions", get(versions).post(versions))
+        .route(
+            "/api/v1/providers",
+            get(super::providers::list).post(super::providers::add),
+        )
+        .route(
+            "/api/v1/providers/{id}",
+            patch(super::providers::edit).delete(super::providers::remove),
+        )
+        .route("/api/v1/providers/refresh", post(super::providers::refresh))
         .route("/api/v1/accounts", get(accounts).post(add))
         .route("/api/v1/accounts/{id}", patch(edit))
         .route(

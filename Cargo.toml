@@ -10,6 +10,7 @@ members = ["crates/ccp-providers"]
 default-members = [".", "crates/ccp-providers"]
 
 [dependencies]
+ccp-providers = { path = "crates/ccp-providers" }
 argon2 = "0.5"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 libc = "0.2"

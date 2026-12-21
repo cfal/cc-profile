@@ -3,6 +3,7 @@ mod auth;
 mod device_login;
 mod identity;
 mod password;
+mod providers;
 mod quotas;
 mod resets;
 mod service;
@@ -105,6 +106,7 @@ async fn run() -> Result<()> {
         claude,
         codex,
         agy,
+        providers: providers::Monitors::new(&state),
         state_dir: state,
         auth: auth::Auth::new(no_auth),
         quotas: quotas::Jobs::new(),
