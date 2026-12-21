@@ -176,7 +176,7 @@ impl Provider for Fireworks {
             );
             item.period = Some(
                 if days.is_some() {
-                    "Prior 30 days"
+                    "30 days through yesterday"
                 } else {
                     "Prior 30 days + today"
                 }

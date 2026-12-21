@@ -41,7 +41,7 @@ export function mountProviders(root, {
   const retrying = r => r.retry_ms > Date.now();
 
   function usageTable({label, period, value: {currency, rows}}) {
-    const periods = {today: "Today", week: "This week", month: "This month"};
+    const periods = {today: "Today", week: "This week", month: "This month", last_30_days: "Last 30 days"};
     const columns = [["tokens", "Tokens"], ["spend", "Spend"], ["prepaid", "Prepaid"]]
       .filter(([key]) => rows.some(row => row[key] != null));
     function cell(key, value) {
@@ -55,7 +55,8 @@ export function mountProviders(root, {
         el("thead", {}, el("tr", {}, el("th", {scope: "col"}, "Period (UTC)"),
           columns.map(([, title]) => el("th", {scope: "col"}, title)))),
         el("tbody", {}, rows.map(row => el("tr", {},
-          el("th", {scope: "row"}, periods[row.period]),
+          el("th", {scope: "row", title: row.period === "last_30_days" && "Today and the previous 29 UTC dates"},
+            periods[row.period]),
           columns.map(([key]) => cell(key, row[key])))))),
       period && caption(period));
   }

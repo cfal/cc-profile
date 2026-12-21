@@ -27,18 +27,34 @@ pub enum UsagePeriod {
     Today,
     Week,
     Month,
+    #[serde(rename = "last_30_days")]
+    Last30Days,
 }
 
 impl UsagePeriod {
-    pub const ALL: [Self; 3] = [Self::Today, Self::Week, Self::Month];
+    pub const ALL: [Self; 4] = [Self::Today, Self::Week, Self::Month, Self::Last30Days];
 
     pub fn start(self, today: Date) -> Date {
         match self {
             Self::Today => today,
             Self::Week => today - Duration::days(today.weekday().number_days_from_monday().into()),
             Self::Month => today.replace_day(1).unwrap(),
+            Self::Last30Days => today - Duration::days(29),
         }
     }
+}
+
+/// First included date of each billing month, newest first. A 30-day
+/// window ending March 1 can go all the way back to January 31.
+pub(crate) fn billing_months(start: Date, today: Date) -> Vec<Date> {
+    let mut dates = Vec::new();
+    let mut month = UsagePeriod::Month.start(today);
+    while month > start {
+        dates.push(month);
+        month = UsagePeriod::Month.start(month - Duration::DAY);
+    }
+    dates.push(start);
+    dates
 }
 
 /// Calendar periods are in UTC. Prepaid is the portion of spend covered by

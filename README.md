@@ -92,7 +92,7 @@ Use **Providers → Add provider** to track usage independently of chat routing.
 | BigModel | CNY balance and personal GLM Coding Plan limits when available | Use a mainland China key. Prepaid-only accounts can show just the balance. |
 | Z.ai | Personal GLM Coding Plan limits and resets | Use an international key. |
 
-Usage tables cover today, this week starting Monday, and this month in UTC. The periods overlap. A dash means the provider did not supply a usable reading. **Spend** covers billed usage. **Prepaid** shows the portion paid from prepaid credit when the provider identifies it.
+Usage tables cover today, this week starting Monday, this month and the **Last 30 days** (today and the previous 29 dates) in UTC. The periods overlap. The Fireworks headline covers 30 complete days through yesterday. A dash means the provider did not supply a usable reading. **Spend** covers billed usage. **Prepaid** shows the portion paid from prepaid credit when the provider identifies it.
 
 **Dashboard → Other providers** checks for stale readings when opened and every five minutes while visible. Refresh one card or the entire section at any time, even during an automatic retry delay. A failed check marks the last reading stale. Restarting `ccpd` clears these readings.
 

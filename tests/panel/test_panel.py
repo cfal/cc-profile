@@ -979,10 +979,11 @@ class Panel(unittest.TestCase):
              metric("5-hour · Credits", "quota", "bar", reset=now+7200000, used="280", limit="1000", unit="credits"),
              metric("Weekly · Tokens", "quota", "bar", reset=now+345600000,
                     used="200000000", limit="2200000000", unit="tokens")],
-            [metric("Rated spend", "money", "hero", "Prior 30 days", amount="0", currency="USD"),
+            [metric("Rated spend", "money", "hero", "30 days through yesterday", amount="0", currency="USD"),
              metric("Usage", "usage", "table", currency="USD", rows=[
                  {"period":"today", "spend":"0.15"}, {"period":"week", "spend":"0.15"},
                  {"period":"month", "spend":"0.15"},
+                 {"period":"last_30_days", "spend":"0.15"},
              ])],
             [metric("5-hour · Tokens", "quota", "bar", reset=now+5400000,
                     used="999999999", limit="2000000000000", unit="tokens"),
@@ -992,6 +993,7 @@ class Panel(unittest.TestCase):
                  {"period":"today", "spend":"1.25", "prepaid":"0.25"},
                  {"period":"week", "spend":"13.25", "prepaid":"4.25"},
                  {"period":"month", "spend":"18.72", "prepaid":"6.85"},
+                 {"period":"last_30_days", "spend":"38.72", "prepaid":"9.85"},
              ])],
             [metric("5-hour", "quota", "bar", reset=now+3600000, used="8", limit="100", unit="units"),
              metric("Weekly", "percentage", "bar", reset=now+86400000, used_pct=85),
@@ -1001,6 +1003,7 @@ class Panel(unittest.TestCase):
                  {"period":"today", "tokens":0, "spend":"0.00"},
                  {"period":"week", "tokens":None, "spend":None},
                  {"period":"month", "tokens":1234567, "spend":"3.25"},
+                 {"period":"last_30_days", "tokens":2200000000, "spend":"19.40"},
              ])],
         ]
         for a, values in zip(data["items"], metrics):
@@ -1034,14 +1037,16 @@ class Panel(unittest.TestCase):
             expect(deep).to_contain_text("$16.75")
             usage = deep.get_by_role("table", name="Usage in UTC")
             expect(usage.get_by_role("columnheader")).to_have_text(["Period (UTC)", "Tokens", "Spend"])
-            expect(usage.get_by_role("rowheader")).to_have_text(["Today", "This week", "This month"])
-            expect(usage.get_by_role("cell")).to_have_text(["0", "$0.00", "—", "—", "1.2M", "$3.25"])
+            expect(usage.get_by_role("rowheader")).to_have_text(["Today", "This week", "This month", "Last 30 days"])
+            expect(usage.get_by_role("cell")).to_have_text(["0", "$0.00", "—", "—", "1.2M", "$3.25", "2.2B", "$19.40"])
             expect(usage.get_by_text("1.2M", exact=True)).to_have_attribute("title", "1,234,567")
+            expect(usage.get_by_text("2.2B", exact=True)).to_have_attribute("title", "2,200,000,000")
             together = section.get_by_role("region", name="Together AI")
             expect(together.get_by_role("columnheader")).to_have_text(["Period (UTC)", "Spend", "Prepaid"])
-            expect(together.get_by_role("cell").last).to_have_text("$6.85")
+            expect(together.get_by_role("cell").last).to_have_text("$9.85")
             fireworks = section.get_by_role("region", name="Fireworks AI")
             expect(fireworks.get_by_role("columnheader")).to_have_text(["Period (UTC)", "Spend"])
+            expect(fireworks.get_by_role("rowheader").last).to_have_text("Last 30 days")
             kimi = section.get_by_role("region", name="Kimi Code")
             expect(kimi).to_contain_text("92% left")
             expect(kimi).to_contain_text("15% left")
@@ -1064,6 +1069,7 @@ class Panel(unittest.TestCase):
             page.set_viewport_size({"width": 320, "height": 740})
             self.check_layout(page, "providers-mobile")
             self.assertTrue(deep.evaluate("card => card.scrollWidth <= card.clientWidth"))
+            self.assertTrue(usage.evaluate("table => table.scrollWidth <= table.parentElement.clientWidth"))
 
     def test_dashboard_quotas_above_independent_startup_filters(self):
         service = self.start_service()

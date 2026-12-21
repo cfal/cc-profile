@@ -414,6 +414,8 @@ async fn deepinfra_splits_a_week_across_years_and_counts_only_billed_tokens() {
     ]});
     let december = json!({"period":"2024.12","interval":{"fr":1735516800000_i64},
         "total_cost":85,"items":[{"pricing_type":"tokens","units":100}]});
+    let prior = json!({"period":"2024.12","interval":{"fr":1733184000000_i64},
+        "total_cost":975,"items":[{"pricing_type":"tokens","units":2200000000_u64}]});
     let snapshot = run(
         "deepinfra",
         &[],
@@ -421,6 +423,10 @@ async fn deepinfra_splits_a_week_across_years_and_counts_only_billed_tokens() {
             (DEEP_BALANCE, Ok(checklist)),
             (DEEP_MONTH, Ok(json!({"months":[january]}))),
             (NEW_YEAR_WEEK, Ok(json!({"months":[january,december]}))),
+            (
+                "https://api.deepinfra.com/payment/usage?from=1733184000&to=1735689600",
+                Ok(json!({"months":[prior,january]})),
+            ),
         ],
     )
     .await
@@ -439,8 +445,79 @@ async fn deepinfra_splits_a_week_across_years_and_counts_only_billed_tokens() {
             {"period":"today","spend":"1.23","tokens":1245,"prepaid":null},
             {"period":"week","spend":"2.08","tokens":1345,"prepaid":null},
             {"period":"month","spend":"1.23","tokens":1245,"prepaid":null},
+            {"period":"last_30_days","spend":"10.98","tokens":2200001245_u64,"prepaid":null},
         ])
     );
+}
+
+#[tokio::test]
+async fn deepinfra_reuses_the_month_on_its_thirtieth_day() {
+    // January 30 at noon UTC. Both periods begin on January 1.
+    let snapshot = run_at(
+        "deepinfra",
+        &[],
+        vec![
+            (DEEP_BALANCE, Ok(json!({"stripe_balance":-10,"recent":0}))),
+            (
+                DEEP_MONTH,
+                Ok(json!({"months":[{"period":"2025.01","total_cost":815}]})),
+            ),
+            (
+                "https://api.deepinfra.com/payment/usage?from=1737936000&to=1738238400",
+                Err(ProviderError::RateLimited),
+            ),
+        ],
+        1738238400,
+    )
+    .await
+    .unwrap();
+    let rows = &snapshot["items"][1]["value"]["rows"];
+    assert_eq!(rows[2]["spend"], "8.15");
+    assert_eq!(rows[3]["spend"], "8.15");
+}
+
+#[tokio::test]
+async fn deepinfra_requires_all_three_billing_months_on_march_first() {
+    let march =
+        json!({"period":"2025.03","total_cost":300,"items":[{"pricing_type":"tokens","units":10}]});
+    let february =
+        json!({"period":"2025.02","total_cost":200,"items":[{"pricing_type":"tokens","units":20}]});
+    let january = json!({"period":"2025.01","total_cost":100,"interval":{"fr":1738281600000_i64},
+        "items":[{"pricing_type":"tokens","units":30}]});
+    let week = json!({"period":"2025.02","total_cost":50,"interval":{"fr":1740355200000_i64}});
+    for complete in [false, true] {
+        let mut months = vec![march.clone(), february.clone()];
+        if complete {
+            months.push(january.clone());
+        }
+        let snapshot = run_at(
+            "deepinfra",
+            &[],
+            vec![
+                (DEEP_BALANCE, Ok(json!({"stripe_balance":-10,"recent":0}))),
+                (DEEP_MONTH, Ok(json!({"months":[march]}))),
+                (
+                    "https://api.deepinfra.com/payment/usage?from=1740355200&to=1740830400",
+                    Ok(json!({"months":[march,week]})),
+                ),
+                (
+                    "https://api.deepinfra.com/payment/usage?from=1738281600&to=1740830400",
+                    Ok(json!({"months":months})),
+                ),
+            ],
+            1740830400,
+        )
+        .await
+        .unwrap();
+        let rows = &snapshot["items"][1]["value"]["rows"];
+        assert_eq!(rows[1]["spend"], "3.50");
+        if complete {
+            assert_eq!(rows[3]["spend"], "6.00");
+            assert_eq!(rows[3]["tokens"], 60);
+        } else {
+            assert!(rows[3]["spend"].is_null() && rows[3]["tokens"].is_null());
+        }
+    }
 }
 
 #[tokio::test]
@@ -460,6 +537,10 @@ async fn deepinfra_rejects_a_full_month_returned_for_a_shorter_period() {
             (DEEP_MONTH, Ok(monthly.clone())),
             (week, Ok(monthly)),
             (day, Ok(daily)),
+            (
+                "https://api.deepinfra.com/payment/usage?from=1733788800&to=1736337600",
+                Ok(json!({"months":[]})),
+            ),
         ],
         1736337600,
     )
@@ -473,6 +554,7 @@ async fn deepinfra_rejects_a_full_month_returned_for_a_shorter_period() {
     assert!(rows[1]["spend"].is_null());
     assert_eq!(rows[2]["spend"], "12.00");
     assert!(rows[2]["tokens"].is_null());
+    assert!(rows[3]["spend"].is_null());
     assert_eq!(snapshot["warnings"].as_array().unwrap().len(), 1);
 }
 
@@ -532,7 +614,7 @@ async fn deepinfra_distinguishes_missing_credit_zero_and_billing_permissions() {
 }
 
 #[tokio::test]
-async fn together_includes_previous_month_days_only_in_the_week() {
+async fn together_shares_previous_month_data_across_the_week_and_last_30_days() {
     let current =
         "https://api.together.ai/v1/org/billing/usage?month=2025-01&granularity=hour&limit=100";
     let prior =
@@ -542,6 +624,8 @@ async fn together_includes_previous_month_days_only_in_the_week() {
         {"start_time":"2025-01-02T01:00:00Z","line_items":[{"cost":"2.50"}]}
     ]});
     let december = json!({"billing_period":"2024-12","currency":"USD","data":[
+        {"start_time":"2024-12-03T00:00:00Z","line_items":[{"cost":"900.00"}]},
+        {"start_time":"2024-12-04T00:00:00Z","line_items":[{"cost":"2.00","applied_credit":{"type":"PREPAID"}}]},
         {"start_time":"2024-12-29T00:00:00Z","line_items":[{"cost":"410.00"}]},
         {"start_time":"2024-12-30T00:00:00Z","line_items":[{"cost":"1.25","applied_credit":{"type":"PREPAID"}}]}
     ]});
@@ -561,6 +645,9 @@ async fn together_includes_previous_month_days_only_in_the_week() {
     assert_eq!(rows[1]["prepaid"], "5.00");
     assert_eq!(rows[2]["spend"], "6.25");
     assert_eq!(rows[2]["prepaid"], "3.75");
+    assert_eq!(rows[3]["period"], "last_30_days");
+    assert_eq!(rows[3]["spend"], "419.50");
+    assert_eq!(rows[3]["prepaid"], "7.00");
     let partial = run_at(
         "together",
         &[],
@@ -571,7 +658,51 @@ async fn together_includes_previous_month_days_only_in_the_week() {
     .unwrap();
     assert!(partial["items"][1]["value"]["rows"][1]["spend"].is_null());
     assert_eq!(partial["items"][1]["value"]["rows"][2]["spend"], "6.25");
+    assert!(partial["items"][1]["value"]["rows"][3]["spend"].is_null());
     assert_eq!(partial["warnings"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn together_keeps_a_complete_week_when_the_30_day_window_needs_a_third_month() {
+    let march =
+        "https://api.together.ai/v1/org/billing/usage?month=2025-03&granularity=hour&limit=100";
+    let feb =
+        "https://api.together.ai/v1/org/billing/usage?month=2025-02&granularity=day&limit=100";
+    let jan =
+        "https://api.together.ai/v1/org/billing/usage?month=2025-01&granularity=day&limit=100";
+    let report = |month: &str, day: &str, cost: &str| {
+        json!({
+            "billing_period":month, "currency":"USD",
+            "data":[{"start_time":format!("{month}-{day}T00:00:00Z"), "line_items":[{"cost":cost}]}]
+        })
+    };
+    for complete in [false, true] {
+        let oldest = if complete {
+            Ok(report("2025-01", "31", "1.50"))
+        } else {
+            Err(ProviderError::Unavailable)
+        };
+        let snapshot = run_at(
+            "together",
+            &[],
+            vec![
+                (march, Ok(report("2025-03", "01", "4.00"))),
+                (feb, Ok(report("2025-02", "28", "2.00"))),
+                (jan, oldest),
+            ],
+            1740830400,
+        )
+        .await
+        .unwrap();
+        let rows = &snapshot["items"][1]["value"]["rows"];
+        assert_eq!(rows[1]["spend"], "6.00");
+        assert_eq!(rows[2]["spend"], "4.00");
+        if complete {
+            assert_eq!(rows[3]["spend"], "7.50");
+        } else {
+            assert!(rows[3]["spend"].is_null());
+        }
+    }
 }
 
 #[tokio::test]
@@ -579,7 +710,9 @@ async fn fireworks_daily_buckets_preserve_the_prior_thirty_days_and_distinguish_
     let url = "https://api.fireworks.ai/v1/accounts/sample/billing/summary?startTime=2024-12-09T00%3A00%3A00Z&endTime=2025-01-09T00%3A00%3A00Z&granularity=DAILY";
     let cost =
         |units: &str, currency: &str| json!({"totalCost":{"currencyCode":currency,"units":units}});
-    let data = json!({"lineItems":[cost("10","USD"),cost("5","CNY")],"usageBuckets":[
+    let data = json!({"lineItems":[cost("18","USD"),cost("5","CNY")],"usageBuckets":[
+        {"startTime":"2024-12-09T00:00:00Z","lineItems":[cost("6","USD")]},
+        {"startTime":"2024-12-10T00:00:00Z","lineItems":[cost("2","USD")]},
         {"startTime":"2024-12-31T00:00:00Z","lineItems":[cost("4","USD")]},
         {"startTime":"2025-01-03T00:00:00Z","lineItems":[cost("3","USD"),cost("5","CNY")]},
         {"startTime":"2025-01-06T00:00:00Z","lineItems":[cost("2","USD")]},
@@ -597,9 +730,11 @@ async fn fireworks_daily_buckets_preserve_the_prior_thirty_days_and_distinguish_
     assert_eq!(items[0]["value"]["currency"], "CNY");
     assert_eq!(items[1]["value"]["rows"][2]["spend"], "5");
     assert!(items[1]["value"]["rows"][0]["spend"].is_null());
-    assert_eq!(items[2]["value"]["amount"], "9");
+    assert_eq!(items[2]["value"]["amount"], "17");
+    assert_eq!(items[2]["period"], "30 days through yesterday");
     let rows = &items[3]["value"]["rows"];
     assert_eq!(rows[0]["spend"], "1");
     assert_eq!(rows[1]["spend"], "3");
     assert_eq!(rows[2]["spend"], "6");
+    assert_eq!(rows[3]["spend"], "12");
 }

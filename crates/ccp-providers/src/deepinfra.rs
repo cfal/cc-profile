@@ -45,7 +45,12 @@ impl Provider for DeepInfra {
         let today = ctx.now.date();
         let month = UsagePeriod::Month.start(today);
         let mut totals = BTreeMap::new();
-        for period in [UsagePeriod::Month, UsagePeriod::Week, UsagePeriod::Today] {
+        for period in [
+            UsagePeriod::Month,
+            UsagePeriod::Week,
+            UsagePeriod::Today,
+            UsagePeriod::Last30Days,
+        ] {
             let start = period.start(today);
             if totals.contains_key(&start) {
                 continue;
@@ -129,11 +134,7 @@ fn billing_month(date: Date) -> String {
 // shorter query must never appear under Today or This week.
 fn usage(body: &Value, start: Date, today: Date) -> Result<(Decimal, Option<u64>)> {
     let months = body["months"].as_array().ok_or(InvalidResponse)?;
-    let first = UsagePeriod::Month.start(today);
-    let mut expected = vec![start];
-    if start < first {
-        expected.push(first);
-    }
+    let expected = billing_months(start, today);
     if months.len() != expected.len() {
         return Err(InvalidResponse);
     }

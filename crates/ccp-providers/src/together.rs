@@ -30,7 +30,6 @@ impl Provider for Together {
     async fn fetch(&self, ctx: &FetchContext<'_>) -> Result<ProviderSnapshot> {
         let today = ctx.now.date();
         let month = UsagePeriod::Month.start(today);
-        let week = UsagePeriod::Week.start(today);
         let mut report = billing(ctx.http, month, "hour").await?;
         let mut snapshot = ProviderSnapshot::default();
         let mut spend = MetricItem::money(
@@ -62,25 +61,30 @@ impl Provider for Together {
             return Ok(snapshot);
         }
 
-        let mut complete_week = true;
-        if week < month {
-            // The prior month is finalized. Daily pages are sufficient and
-            // avoid paging through hundreds of hourly entries.
-            match billing(ctx.http, week, "day").await {
-                Ok(prior) if !prior.missing_time => report.days.extend(prior.days),
+        // The hourly report covers the current month. One daily report
+        // per earlier month covers both the week and the rolling window.
+        let mut covered_from = month;
+        let start = UsagePeriod::Last30Days.start(today);
+        for date in billing_months(start, today).into_iter().skip(1) {
+            match billing(ctx.http, date, "day").await {
+                Ok(prior) if !prior.missing_time => {
+                    report.days.extend(prior.days);
+                    covered_from = date;
+                }
                 _ => {
-                    complete_week = false;
                     snapshot
                         .warnings
-                        .push("Previous month's share of this week is unavailable.");
+                        .push("Earlier billing data is unavailable. Some periods are omitted.");
+                    break;
                 }
             }
         }
         let mut rows = Vec::new();
         for period in UsagePeriod::ALL {
             let mut row = UsageRow::new(period);
-            if period != UsagePeriod::Week || complete_week {
-                let mut entries = report.days.range(period.start(today)..=today);
+            let start = period.start(today);
+            if start >= covered_from {
+                let mut entries = report.days.range(start..=today);
                 if let Some((_, &first)) = entries.next() {
                     let mut cost = first;
                     for (_, entry) in entries {
