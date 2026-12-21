@@ -84,8 +84,8 @@ Use **Providers → Add provider** to track usage independently of chat routing.
 
 | Provider | Dashboard readings | Setup |
 | --- | --- | --- |
-| Fireworks AI | Rated spend over the last 30 days | Specify the account slug if the key sees multiple accounts. |
-| Together AI | Organization spend for completed hours this month, including the prepaid portion when reported | Use an organization key. Project keys cannot read organization billing. |
+| Fireworks AI | Rated spending for the prior 30 days and calendar totals from daily billing data | Specify the account slug if the key sees multiple accounts. |
+| Together AI | Organization spending through the last completed hour, including the prepaid portion when reported | Use an organization key. Project keys cannot read organization billing. |
 | DeepInfra | Net prepaid credit or amount owed, account spending and identifiable billed tokens | Use a key with `billing:read` permission. The balance accounts for uninvoiced usage and excludes promotional credits. |
 | Moonshot AI | Prepaid balance in CNY or USD, plus cash and vouchers when reported | Use a Moonshot Open Platform key. Choose **China (CNY)** or **International (USD)**. Enter a new key when changing regions. |
 | Kimi Code | Five-hour and weekly quotas, resets, monthly limits and Extra Usage when reported | Use a Kimi Code subscription key for China. Keep prepaid Moonshot accounts separate. |

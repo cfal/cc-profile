@@ -6,6 +6,7 @@ use crate::{
 };
 use rust_decimal::Decimal;
 use std::collections::HashSet;
+use time::{Date, UtcOffset, format_description::well_known::Rfc3339};
 use url::Url;
 
 pub struct Together;
@@ -27,72 +28,154 @@ impl Provider for Together {
     }
 
     async fn fetch(&self, ctx: &FetchContext<'_>) -> Result<ProviderSnapshot> {
-        // Freeze the billing month across pages, including refreshes spanning midnight UTC.
-        let month = format!("{:04}-{:02}", ctx.now.year(), ctx.now.month() as u8);
-        let mut url = Url::parse("https://api.together.ai/v1/org/billing/usage").unwrap();
-        url.query_pairs_mut().extend_pairs([
-            ("month", month.as_str()),
-            ("granularity", "hour"),
-            ("limit", "100"),
-        ]);
-        let mut seen = HashSet::new();
-        let mut page = url.clone();
-        let mut total = Decimal::ZERO;
-        let mut prepaid = None;
-        loop {
-            let body = ctx.http.get(page.as_str()).await?;
-            if body["currency"] != "USD" || body["billing_period"] != month {
-                return Err(InvalidResponse);
-            }
-            for window in body["data"].as_array().ok_or(InvalidResponse)? {
-                for item in window["line_items"].as_array().ok_or(InvalidResponse)? {
-                    let cost = decimal(&item["cost"])?;
-                    total = total.checked_add(cost).ok_or(InvalidResponse)?;
-                    if item["applied_credit"]["type"] == "PREPAID" {
-                        prepaid = Some(
-                            prepaid
-                                .unwrap_or(Decimal::ZERO)
-                                .checked_add(cost)
-                                .ok_or(InvalidResponse)?,
-                        );
-                    }
-                }
-            }
-            if body["next_cursor"].is_null() {
-                break;
-            }
-            let cursor = body["next_cursor"].as_str().ok_or(InvalidResponse)?;
-            if cursor.is_empty()
-                || cursor.len() > 4096
-                || seen.len() >= 16
-                || !seen.insert(cursor.to_owned())
-            {
-                return Err(InvalidResponse);
-            }
-            page = url.clone();
-            page.query_pairs_mut().append_pair("after", cursor);
-        }
+        let today = ctx.now.date();
+        let month = UsagePeriod::Month.start(today);
+        let week = UsagePeriod::Week.start(today);
+        let mut report = billing(ctx.http, month, "hour").await?;
+        let mut snapshot = ProviderSnapshot::default();
         let mut spend = MetricItem::money(
             "spend",
             "Organization spend",
-            total,
+            report.total.spend,
             "USD",
             Presentation::Hero,
         );
-        spend.period = Some(format!("{month} UTC · completed hours"));
-        let mut items = vec![spend];
-        if let Some(covered) = prepaid {
-            items.push(MetricItem::money(
-                "prepaid_used",
-                "Paid from prepaid credits",
-                covered,
-                "USD",
-                Presentation::Row,
-            ));
+        spend.period = Some(format!(
+            "{:04}-{:02} UTC · completed hours",
+            month.year(),
+            month.month() as u8
+        ));
+        snapshot.items.push(spend);
+
+        // An undated page still supports the original monthly totals, but
+        // none of its charges can safely be assigned to a day or week.
+        if report.missing_time {
+            if let Some(covered) = report.total.prepaid {
+                snapshot.items.push(MetricItem::money(
+                    "prepaid_used",
+                    "Paid from prepaid credits",
+                    covered,
+                    "USD",
+                    Presentation::Row,
+                ));
+            }
+            return Ok(snapshot);
         }
-        Ok(ProviderSnapshot {
-            items,
-            ..Default::default()
-        })
+
+        let mut complete_week = true;
+        if week < month {
+            // The prior month is finalized. Daily pages are sufficient and
+            // avoid paging through hundreds of hourly entries.
+            match billing(ctx.http, week, "day").await {
+                Ok(prior) if !prior.missing_time => report.days.extend(prior.days),
+                _ => {
+                    complete_week = false;
+                    snapshot
+                        .warnings
+                        .push("Previous month's share of this week is unavailable.");
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        for period in UsagePeriod::ALL {
+            let mut row = UsageRow::new(period);
+            if period != UsagePeriod::Week || complete_week {
+                let mut entries = report.days.range(period.start(today)..=today);
+                if let Some((_, &first)) = entries.next() {
+                    let mut cost = first;
+                    for (_, entry) in entries {
+                        cost.add(*entry)?;
+                    }
+                    row.spend = Some(cost.spend);
+                    row.prepaid = cost.prepaid;
+                }
+            }
+            rows.push(row);
+        }
+        if rows.iter().any(|row| row.spend.is_some()) {
+            snapshot.items.push(MetricItem::usage("USD", rows));
+        }
+        Ok(snapshot)
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Cost {
+    spend: Decimal,
+    prepaid: Option<Decimal>,
+}
+
+impl Cost {
+    fn add(&mut self, other: Cost) -> Result<()> {
+        self.spend = self.spend.checked_add(other.spend).ok_or(InvalidResponse)?;
+        if let Some(prepaid) = other.prepaid {
+            self.prepaid = Some(
+                self.prepaid
+                    .unwrap_or_default()
+                    .checked_add(prepaid)
+                    .ok_or(InvalidResponse)?,
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Report {
+    total: Cost,
+    days: BTreeMap<Date, Cost>,
+    missing_time: bool,
+}
+
+async fn billing(http: &dyn Http, start: Date, granularity: &str) -> Result<Report> {
+    let month = format!("{:04}-{:02}", start.year(), start.month() as u8);
+    let mut url = Url::parse("https://api.together.ai/v1/org/billing/usage").unwrap();
+    url.query_pairs_mut().extend_pairs([
+        ("month", month.as_str()),
+        ("granularity", granularity),
+        ("limit", "100"),
+    ]);
+    let mut seen = HashSet::new();
+    let mut page = url.clone();
+    let mut report = Report::default();
+    loop {
+        let body = http.get(page.as_str()).await?;
+        if body["currency"] != "USD" || body["billing_period"] != month {
+            return Err(InvalidResponse);
+        }
+        for window in body["data"].as_array().ok_or(InvalidResponse)? {
+            let date = window["start_time"]
+                .as_str()
+                .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+                .map(|t| t.to_offset(UtcOffset::UTC).date())
+                .filter(|d| (d.year(), d.month()) == (start.year(), start.month()));
+            let mut cost = Cost::default();
+            for item in window["line_items"].as_array().ok_or(InvalidResponse)? {
+                let amount = decimal(&item["cost"])?;
+                cost.add(Cost {
+                    spend: amount,
+                    prepaid: (item["applied_credit"]["type"] == "PREPAID").then_some(amount),
+                })?;
+            }
+            report.total.add(cost)?;
+            match date {
+                Some(day) => report.days.entry(day).or_default().add(cost)?,
+                None => report.missing_time = true,
+            }
+        }
+        if body["next_cursor"].is_null() {
+            break;
+        }
+        let cursor = body["next_cursor"].as_str().ok_or(InvalidResponse)?;
+        if cursor.is_empty()
+            || cursor.len() > 4096
+            || seen.len() >= 16
+            || !seen.insert(cursor.to_owned())
+        {
+            return Err(InvalidResponse);
+        }
+        page = url.clone();
+        page.query_pairs_mut().append_pair("after", cursor);
+    }
+    Ok(report)
 }

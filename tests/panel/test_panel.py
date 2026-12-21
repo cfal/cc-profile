@@ -978,10 +978,19 @@ class Panel(unittest.TestCase):
             [metric("Account balance", "money", "hero", amount="128.5", currency="CNY"),
              metric("5-hour · Credits", "quota", "bar", reset=now+7200000, used="280", limit="1000", unit="credits"),
              metric("Weekly · Tokens", "percentage", "bar", reset=now+345600000, used_pct=62)],
-            [metric("Rated spend", "money", "hero", "Last 30 days", amount="0", currency="USD")],
+            [metric("Rated spend", "money", "hero", "Prior 30 days", amount="0", currency="USD"),
+             metric("Usage", "usage", "table", currency="USD", rows=[
+                 {"period":"today", "spend":"0.15"}, {"period":"week", "spend":"0.15"},
+                 {"period":"month", "spend":"0.15"},
+             ])],
             [metric("5-hour · Tokens", "percentage", "bar", reset=now+5400000, used_pct=55),
              metric("Weekly · Tokens", "percentage", "bar", reset=now+259200000, used_pct=18)],
-            [metric("Organization spend", "money", "hero", "2030-01 UTC · completed hours", amount="18.72", currency="USD")],
+            [metric("Organization spend", "money", "hero", "2030-01 UTC · completed hours", amount="18.72", currency="USD"),
+             metric("Usage", "usage", "table", currency="USD", rows=[
+                 {"period":"today", "spend":"1.25", "prepaid":"0.25"},
+                 {"period":"week", "spend":"13.25", "prepaid":"4.25"},
+                 {"period":"month", "spend":"18.72", "prepaid":"6.85"},
+             ])],
             [metric("5-hour", "quota", "bar", reset=now+3600000, used="8", limit="100", unit="units"),
              metric("Weekly", "percentage", "bar", reset=now+86400000, used_pct=85),
              metric("Extra Usage this month", "budget", "row", spent="1.25", limit="12.34", currency="CNY")],
@@ -1022,6 +1031,11 @@ class Panel(unittest.TestCase):
             expect(usage.get_by_role("columnheader")).to_have_text(["Period (UTC)", "Tokens", "Spend"])
             expect(usage.get_by_role("rowheader")).to_have_text(["Today", "This week", "This month"])
             expect(usage.get_by_role("cell")).to_have_text(["0", "$0.00", "—", "—", "1,234,567", "$3.25"])
+            together = section.get_by_role("region", name="Together AI")
+            expect(together.get_by_role("columnheader")).to_have_text(["Period (UTC)", "Spend", "Prepaid"])
+            expect(together.get_by_role("cell").last).to_have_text("$6.85")
+            fireworks = section.get_by_role("region", name="Fireworks AI")
+            expect(fireworks.get_by_role("columnheader")).to_have_text(["Period (UTC)", "Spend"])
             kimi = section.get_by_role("region", name="Kimi Code")
             expect(kimi).to_contain_text("92% left")
             expect(kimi).to_contain_text("15% left")

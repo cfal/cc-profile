@@ -6,7 +6,7 @@ use crate::{
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::collections::HashSet;
-use time::{Duration, format_description::well_known::Rfc3339};
+use time::{Date, Duration, UtcOffset, format_description::well_known::Rfc3339};
 use url::Url;
 
 pub struct Fireworks;
@@ -92,7 +92,7 @@ impl Provider for Fireworks {
                 website: "https://fireworks.ai/",
                 dashboard_url: Some("https://app.fireworks.ai/"),
                 fields: &[
-                    api_key("Reports rated spend for the last 30 days."),
+                    api_key("Reports daily rated spending and the prior 30 days."),
                     ConfigField {
                         key: "account_slug",
                         label: "Account slug",
@@ -124,49 +124,38 @@ impl Provider for Fireworks {
         };
         let mut url = Url::parse(&format!("{ACCOUNTS}/{slug}/billing/summary"))
             .map_err(|_| InvalidResponse)?;
-        let end = ctx.now.replace_nanosecond(0).map_err(|_| InvalidResponse)?;
-        for (field, date) in [("startTime", end - Duration::days(30)), ("endTime", end)] {
-            url.query_pairs_mut()
-                .append_pair(field, &date.format(&Rfc3339).map_err(|_| InvalidResponse)?);
+        // The billing API uses calendar dates and an exclusive end. Include
+        // today for the table and keep the prior 30 complete days as the headline.
+        let today = ctx.now.date();
+        let start = today - Duration::days(30);
+        for (field, date) in [("startTime", start), ("endTime", today + Duration::DAY)] {
+            url.query_pairs_mut().append_pair(
+                field,
+                &date
+                    .midnight()
+                    .assume_utc()
+                    .format(&Rfc3339)
+                    .map_err(|_| InvalidResponse)?,
+            );
         }
+        url.query_pairs_mut().append_pair("granularity", "DAILY");
         let body = ctx.http.get(url.as_str()).await?;
-        let mut totals = BTreeMap::new();
-        for item in body["lineItems"].as_array().ok_or(InvalidResponse)? {
-            if !item.is_object() {
-                return Err(InvalidResponse);
-            }
-            if item["totalCost"].is_null() {
-                continue;
-            }
-            let cost: Cost =
-                serde_json::from_value(item["totalCost"].clone()).map_err(|_| InvalidResponse)?;
-            if cost.nanos.is_none() && cost.units.is_none() {
-                return Err(InvalidResponse);
-            }
-            let units = cost
-                .units
-                .as_deref()
-                .unwrap_or("0")
-                .parse::<i64>()
-                .map_err(|_| InvalidResponse)?;
-            let nanos = cost.nanos.unwrap_or(0);
-            if nanos.unsigned_abs() >= 1_000_000_000
-                || (units < 0 && nanos > 0)
-                || (units > 0 && nanos < 0)
-            {
-                return Err(InvalidResponse);
-            }
-            let amount = Decimal::from(units) + Decimal::new(nanos.into(), 9);
-            let total = totals.entry(cost.currency).or_insert(Decimal::ZERO);
-            *total = total.checked_add(amount).ok_or(InvalidResponse)?;
-        }
+        let totals = costs(body["lineItems"].as_array().ok_or(InvalidResponse)?)?;
+        let days = daily(&body["usageBuckets"], start, today);
         if totals.is_empty() {
             return Err(Account(
                 "No rated costs reported. Check the account slug and billing activity.",
             ));
         }
         let mut snapshot = ProviderSnapshot::default();
-        for (currency, amount) in totals {
+        for (currency, mut amount) in totals {
+            if let Some(today_cost) = days
+                .as_ref()
+                .and_then(|days| days.get(&today))
+                .and_then(|values| values.get(&currency))
+            {
+                amount = amount.checked_sub(*today_cost).ok_or(InvalidResponse)?;
+            }
             let mut item = MetricItem::money(
                 &format!("spend_{currency}"),
                 "Rated spend",
@@ -174,9 +163,87 @@ impl Provider for Fireworks {
                 &currency,
                 Presentation::Hero,
             );
-            item.period = Some("Last 30 days".into());
+            item.period = Some(
+                if days.is_some() {
+                    "Prior 30 days"
+                } else {
+                    "Prior 30 days + today"
+                }
+                .into(),
+            );
             snapshot.items.push(item);
+            if let Some(days) = &days {
+                let mut rows = Vec::new();
+                for period in UsagePeriod::ALL {
+                    let mut row = UsageRow::new(period);
+                    for (_, values) in days.range(period.start(today)..=today) {
+                        if let Some(value) = values.get(&currency) {
+                            row.spend = Some(
+                                row.spend
+                                    .unwrap_or_default()
+                                    .checked_add(*value)
+                                    .ok_or(InvalidResponse)?,
+                            );
+                        }
+                    }
+                    rows.push(row);
+                }
+                if rows.iter().any(|row| row.spend.is_some()) {
+                    snapshot.items.push(MetricItem::usage(&currency, rows));
+                }
+            }
         }
         Ok(snapshot)
     }
+}
+
+type Costs = BTreeMap<String, Decimal>;
+
+fn daily(buckets: &serde_json::Value, start: Date, today: Date) -> Option<BTreeMap<Date, Costs>> {
+    let mut days = BTreeMap::new();
+    for bucket in buckets.as_array()? {
+        let day = OffsetDateTime::parse(bucket["startTime"].as_str()?, &Rfc3339)
+            .ok()?
+            .to_offset(UtcOffset::UTC)
+            .date();
+        let items = bucket["lineItems"].as_array()?;
+        if !(start..=today).contains(&day) || days.insert(day, costs(items).ok()?).is_some() {
+            return None;
+        }
+    }
+    (!days.is_empty()).then_some(days)
+}
+
+fn costs(items: &[serde_json::Value]) -> Result<Costs> {
+    let mut totals = BTreeMap::new();
+    for item in items {
+        if !item.is_object() {
+            return Err(InvalidResponse);
+        }
+        if item["totalCost"].is_null() {
+            continue;
+        }
+        let cost: Cost =
+            serde_json::from_value(item["totalCost"].clone()).map_err(|_| InvalidResponse)?;
+        if cost.nanos.is_none() && cost.units.is_none() {
+            return Err(InvalidResponse);
+        }
+        let units = cost
+            .units
+            .as_deref()
+            .unwrap_or("0")
+            .parse::<i64>()
+            .map_err(|_| InvalidResponse)?;
+        let nanos = cost.nanos.unwrap_or(0);
+        if nanos.unsigned_abs() >= 1_000_000_000
+            || (units < 0 && nanos > 0)
+            || (units > 0 && nanos < 0)
+        {
+            return Err(InvalidResponse);
+        }
+        let amount = Decimal::from(units) + Decimal::new(nanos.into(), 9);
+        let total = totals.entry(cost.currency).or_insert(Decimal::ZERO);
+        *total = total.checked_add(amount).ok_or(InvalidResponse)?;
+    }
+    Ok(totals)
 }

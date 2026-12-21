@@ -315,7 +315,7 @@ async fn together_follows_encoded_cursor_and_distinguishes_prepaid_spend() {
 #[tokio::test]
 async fn fireworks_discovers_one_account_and_sums_rated_costs_by_currency() {
     let accounts = "https://api.fireworks.ai/v1/accounts";
-    let summary = "https://api.fireworks.ai/v1/accounts/my-slug/billing/summary?startTime=2024-12-02T00%3A00%3A00Z&endTime=2025-01-01T00%3A00%3A00Z";
+    let summary = "https://api.fireworks.ai/v1/accounts/my-slug/billing/summary?startTime=2024-12-02T00%3A00%3A00Z&endTime=2025-01-02T00%3A00%3A00Z&granularity=DAILY";
     let r = run(
         "fireworks",
         &[],
@@ -499,4 +499,77 @@ async fn deepinfra_distinguishes_missing_credit_zero_and_billing_permissions() {
         .await,
         Err(ProviderError::RateLimited)
     );
+}
+
+#[tokio::test]
+async fn together_includes_previous_month_days_only_in_the_week() {
+    let current =
+        "https://api.together.ai/v1/org/billing/usage?month=2025-01&granularity=hour&limit=100";
+    let prior =
+        "https://api.together.ai/v1/org/billing/usage?month=2024-12&granularity=day&limit=100";
+    let january = json!({"billing_period":"2025-01","currency":"USD","data":[
+        {"start_time":"2025-01-01T01:00:00Z","line_items":[{"cost":"3.75","applied_credit":{"type":"PREPAID"}}]},
+        {"start_time":"2025-01-02T01:00:00Z","line_items":[{"cost":"2.50"}]}
+    ]});
+    let december = json!({"billing_period":"2024-12","currency":"USD","data":[
+        {"start_time":"2024-12-29T00:00:00Z","line_items":[{"cost":"410.00"}]},
+        {"start_time":"2024-12-30T00:00:00Z","line_items":[{"cost":"1.25","applied_credit":{"type":"PREPAID"}}]}
+    ]});
+    let snapshot = run_at(
+        "together",
+        &[],
+        vec![(current, Ok(january.clone())), (prior, Ok(december))],
+        1735819200,
+    )
+    .await
+    .unwrap();
+    assert_eq!(snapshot["items"][0]["value"]["amount"], "6.25");
+    let rows = &snapshot["items"][1]["value"]["rows"];
+    assert_eq!(rows[0]["spend"], "2.50");
+    assert!(rows[0]["prepaid"].is_null());
+    assert_eq!(rows[1]["spend"], "7.50");
+    assert_eq!(rows[1]["prepaid"], "5.00");
+    assert_eq!(rows[2]["spend"], "6.25");
+    assert_eq!(rows[2]["prepaid"], "3.75");
+    let partial = run_at(
+        "together",
+        &[],
+        vec![(current, Ok(january)), (prior, Err(ProviderError::Network))],
+        1735819200,
+    )
+    .await
+    .unwrap();
+    assert!(partial["items"][1]["value"]["rows"][1]["spend"].is_null());
+    assert_eq!(partial["items"][1]["value"]["rows"][2]["spend"], "6.25");
+    assert_eq!(partial["warnings"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn fireworks_daily_buckets_preserve_the_prior_thirty_days_and_distinguish_currencies() {
+    let url = "https://api.fireworks.ai/v1/accounts/sample/billing/summary?startTime=2024-12-09T00%3A00%3A00Z&endTime=2025-01-09T00%3A00%3A00Z&granularity=DAILY";
+    let cost =
+        |units: &str, currency: &str| json!({"totalCost":{"currencyCode":currency,"units":units}});
+    let data = json!({"lineItems":[cost("10","USD"),cost("5","CNY")],"usageBuckets":[
+        {"startTime":"2024-12-31T00:00:00Z","lineItems":[cost("4","USD")]},
+        {"startTime":"2025-01-03T00:00:00Z","lineItems":[cost("3","USD"),cost("5","CNY")]},
+        {"startTime":"2025-01-06T00:00:00Z","lineItems":[cost("2","USD")]},
+        {"startTime":"2025-01-08T00:00:00Z","lineItems":[cost("1","USD")]}
+    ]});
+    let snapshot = run_at(
+        "fireworks",
+        &[("account_slug", "sample")],
+        vec![(url, Ok(data))],
+        1736337600,
+    )
+    .await
+    .unwrap();
+    let items = &snapshot["items"];
+    assert_eq!(items[0]["value"]["currency"], "CNY");
+    assert_eq!(items[1]["value"]["rows"][2]["spend"], "5");
+    assert!(items[1]["value"]["rows"][0]["spend"].is_null());
+    assert_eq!(items[2]["value"]["amount"], "9");
+    let rows = &items[3]["value"]["rows"];
+    assert_eq!(rows[0]["spend"], "1");
+    assert_eq!(rows[1]["spend"], "3");
+    assert_eq!(rows[2]["spend"], "6");
 }
