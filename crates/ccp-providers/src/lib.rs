@@ -2,6 +2,7 @@
 mod fireworks;
 mod glm;
 mod http;
+mod kimi;
 mod metrics;
 mod moonshot;
 mod registry;

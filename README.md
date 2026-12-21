@@ -86,7 +86,8 @@ Use **Providers → Add provider** to track usage independently of chat routing.
 | --- | --- | --- |
 | Fireworks AI | Rated spend over the last 30 days | Specify the account slug if the key sees multiple accounts. |
 | Together AI | Organization spend for completed hours this month, including the prepaid portion when reported | Use an organization key. Project keys cannot read organization billing. |
-| Moonshot AI | Available balance, cash and vouchers in USD or CNY | Choose the key's region. Enter a new key when changing regions. |
+| Moonshot AI | Prepaid balance in CNY or USD, plus cash and vouchers when reported | Use a Moonshot Open Platform key. Choose **China (CNY)** or **International (USD)**. Enter a new key when changing regions. |
+| Kimi Code | Five-hour and weekly quotas, resets, monthly limits and Extra Usage when reported | Use a Kimi Code subscription key for China. Keep prepaid Moonshot accounts separate. |
 | BigModel | CNY balance and personal GLM Coding Plan limits when available | Use a mainland China key. Prepaid-only accounts can show just the balance. |
 | Z.ai | Personal GLM Coding Plan limits and resets | Use an international key. |
 

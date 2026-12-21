@@ -8,6 +8,7 @@ pub static PROVIDERS: &[&dyn Provider] = &[
     &crate::fireworks::Fireworks,
     &crate::together::Together,
     &crate::moonshot::Moonshot,
+    &crate::kimi::KimiCode,
     &crate::glm::Glm::BigModel,
     &crate::glm::Glm::Zai,
 ];

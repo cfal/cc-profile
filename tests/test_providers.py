@@ -36,7 +36,7 @@ class Providers(unittest.TestCase):
     def test_config_and_proxy_secrets_are_write_only_and_independent_of_profiles(self):
         self.assertEqual(self.s.api("GET", "providers", extra={"X-CCP-Session": ""})[0], 403)
         catalog = self.api()["catalog"]
-        self.assertEqual({d["id"] for d in catalog}, {"together", "fireworks", "zai", "bigmodel", "moonshot"})
+        self.assertEqual({d["id"] for d in catalog}, {"together", "fireworks", "zai", "bigmodel", "moonshot", "kimi"})
         self.assertFalse(self.path.exists())
         self.api("POST", "", {"provider": "codex"}, 400)
         self.api("POST", "", {"provider": "together", "config": {"api_key": "bad\nkey"}}, 400)

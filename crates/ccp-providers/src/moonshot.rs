@@ -15,7 +15,9 @@ impl Provider for Moonshot {
                 website: "https://www.moonshot.ai/",
                 dashboard_url: None,
                 fields: &[
-                    api_key("Use a Moonshot API key for the selected region."),
+                    api_key(
+                        "Use an Open Platform key for prepaid balances. For subscription quotas, choose Kimi Code.",
+                    ),
                     ConfigField {
                         key: "region",
                         label: "Region",
@@ -37,8 +39,15 @@ impl Provider for Moonshot {
             Some("cn") => ("https://api.moonshot.cn/v1/users/me/balance", "CNY"),
             _ => return Err(ProviderError::InvalidConfig("Select a Moonshot region.")),
         };
-        let body = ctx.http.get(url).await?;
-        if body["code"] != 0 || body["status"] != true {
+        let body = match ctx.http.get(url).await {
+            Err(ProviderError::Unauthorized) => {
+                return Err(ProviderError::Account(
+                    "Check your Moonshot Open Platform key and region. For a China subscription, add Kimi Code in Providers.",
+                ));
+            }
+            result => result?,
+        };
+        if (body["code"] != 0 && body["code"] != "0") || body["status"] != true {
             return Err(ProviderError::Unavailable);
         }
         let data = &body["data"];
@@ -48,6 +57,9 @@ impl Provider for Moonshot {
             ("cash_balance", "Cash", Presentation::Row),
             ("voucher_balance", "Vouchers", Presentation::Row),
         ] {
+            if id != "available_balance" && data[id].is_null() {
+                continue;
+            }
             snapshot.items.push(MetricItem::money(
                 id,
                 label,

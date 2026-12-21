@@ -113,6 +113,116 @@ async fn moonshot_currency_is_bound_to_the_selected_origin() {
     );
 }
 
+#[tokio::test]
+async fn moonshot_china_keeps_the_available_balance_without_optional_details() {
+    let url = "https://api.moonshot.cn/v1/users/me/balance";
+    let region = &[("region", "cn")];
+    let body = json!({"code": "0", "status": true, "data":{"available_balance":"49.58894"}});
+    let snapshot = run("moonshot", region, vec![(url, Ok(body))])
+        .await
+        .unwrap();
+    assert_eq!(snapshot["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        snapshot["items"][0]["value"],
+        json!({"type":"money", "amount":"49.58894", "currency":"CNY"})
+    );
+    let err = run(
+        "moonshot",
+        region,
+        vec![(url, Err(ProviderError::Unauthorized))],
+    )
+    .await
+    .unwrap_err();
+    assert!(err.message().contains("Kimi Code"));
+}
+
+const KIMI: &str = "https://api.kimi.com/coding/v1/usages";
+
+#[tokio::test]
+async fn kimi_china_prefers_counters_and_separates_extra_usage_from_plan_limits() {
+    let data = json!({
+        "usage":{"limit":"100","used":"85","remaining":"15","resetTime":"2025-01-02T08:00:00+08:00"},
+        "limits":[
+            {"window":{"duration":1,"timeUnit":"TIME_UNIT_DAY"},"detail":{"limit":1,"used":1}},
+            {"window":{"duration":"300","timeUnit":"TIME_UNIT_MINUTE"},
+             "detail":{"limit":100,"remaining":"92","resetAt":"1735707600"}}
+        ],
+        "usages":{"limit_7d":{"used_ratio":0},"limit_5h":{"used_ratio":0}},
+        "boosterWallet":{
+            "enabled":true, "balance":{"type":"BOOSTER","amountLeft":"320000000"},
+            "monthlyChargeLimitEnabled":true,
+            "monthlyUsed":{"priceInCents":"125","currency":"CNY"},
+            "monthlyChargeLimit":{"priceInCents":1234,"currency":"CNY"}
+        }
+    });
+    let snapshot = run("kimi", &[], vec![(KIMI, Ok(data))]).await.unwrap();
+    let items = snapshot["items"].as_array().unwrap();
+    assert_eq!(items.len(), 5);
+    assert_eq!(items[0]["label"], "5-hour");
+    assert_eq!(items[0]["value"]["used"], "8");
+    assert_eq!(items[0]["presentation"]["direction"], "remaining");
+    assert_eq!(items[0]["reset_at_ms"], 1735707600000_i64);
+    assert_eq!(items[1]["label"], "Weekly");
+    assert_eq!(items[1]["value"]["used"], "85");
+    assert_eq!(items[1]["reset_at_ms"], 1735776000000_i64);
+    assert_eq!(items[2]["value"]["text"], "Enabled");
+    assert_eq!(items[3]["value"]["amount"], "3.20");
+    assert_eq!(
+        items[4]["value"],
+        json!({"type":"budget","spent":"1.25","limit":"12.34","currency":"CNY"})
+    );
+}
+
+#[tokio::test]
+async fn kimi_handles_ratio_only_plans_and_no_weekly_limit() {
+    let data = json!({
+        "usage":{"limit":0,"remaining":0},
+        "usages":{
+            "limit_5h":{"used_ratio":"0.625","reset_time":1735707600000_i64},
+            "limit_month_total":{"used_ratio":0.5,"reset_time":"bad"},
+            "limit_month_code":{"used_ratio":0.25}
+        },
+        "boosterWallet":{"monthlyUsed":0,"monthlyChargeLimit":"500","monthlyChargeLimitEnabled":false}
+    });
+    let snapshot = run("kimi", &[], vec![(KIMI, Ok(data))]).await.unwrap();
+    let items = snapshot["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[0]["value"]["used_pct"], 62.5);
+    assert_eq!(items[0]["reset_at_ms"], 1735707600000_i64);
+    assert_eq!(items[1]["id"], "month_total");
+    assert_eq!(items[1]["value"]["used_pct"], 50.0);
+    assert!(items[1]["reset_at_ms"].is_null());
+    assert_eq!(items[2]["id"], "month_code");
+    assert_eq!(items[2]["value"]["used_pct"], 25.0);
+    assert_eq!(
+        items[3]["value"],
+        json!({"type":"money","amount":"0","currency":"CNY"})
+    );
+}
+
+#[tokio::test]
+async fn kimi_rejects_invalid_readings_and_never_retries_on_a_billing_host() {
+    for data in [
+        json!({}),
+        json!({"usage":{"limit":0,"used":1}}),
+        json!({"usage":{"limit":100}}),
+        json!({"usages":{"limit_5h":{"used_ratio":2}}}),
+    ] {
+        assert_eq!(
+            run("kimi", &[], vec![(KIMI, Ok(data))]).await.unwrap_err(),
+            ProviderError::InvalidResponse
+        );
+    }
+    let err = run("kimi", &[], vec![(KIMI, Err(ProviderError::Unauthorized))])
+        .await
+        .unwrap_err();
+    assert!(err.message().contains("Moonshot AI"));
+    let data = json!({"usage":{"limit":100,"remaining":110,"reset_at":1735707600}});
+    let snapshot = run("kimi", &[], vec![(KIMI, Ok(data))]).await.unwrap();
+    assert_eq!(snapshot["items"][0]["value"]["used"], "0");
+    assert_eq!(snapshot["items"][0]["reset_at_ms"], 1735707600000_i64);
+}
+
 const ZAI: &str = "https://api.z.ai/api/monitor/usage/quota/limit";
 const BIGMODEL: &str = "https://open.bigmodel.cn/api/monitor/usage/quota/limit";
 const BALANCE: &str = "https://www.bigmodel.cn/api/biz/account/query-customer-account-report";
