@@ -85,6 +85,9 @@ impl Provider for Glm {
             match balance(ctx.http).await {
                 Ok(item) => snapshot.items.insert(0, item),
                 Err(e) if snapshot.items.is_empty() => return Err(e),
+                Err(ProviderError::Network) => snapshot.warnings.push(
+                    "Could not reach BigModel for the CNY balance. Check the network or proxy.",
+                ),
                 Err(_) => snapshot.warnings.push("CNY balance unavailable."),
             }
         }
@@ -99,7 +102,7 @@ impl Provider for Glm {
 
 async fn balance(http: &dyn Http) -> Result<MetricItem> {
     let root = http
-        .get("https://www.bigmodel.cn/api/biz/account/query-customer-account-report")
+        .get("https://open.bigmodel.cn/api/biz/account/query-customer-account-report")
         .await?;
     if root["success"] != true {
         return Err(InvalidResponse);

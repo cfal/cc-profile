@@ -234,7 +234,7 @@ async fn kimi_rejects_invalid_readings_and_never_retries_on_a_billing_host() {
 
 const ZAI: &str = "https://api.z.ai/api/monitor/usage/quota/limit";
 const BIGMODEL: &str = "https://open.bigmodel.cn/api/monitor/usage/quota/limit";
-const BALANCE: &str = "https://www.bigmodel.cn/api/biz/account/query-customer-account-report";
+const BALANCE: &str = "https://open.bigmodel.cn/api/biz/account/query-customer-account-report";
 
 fn glm_limits() -> Result<Value> {
     Ok(
@@ -263,6 +263,23 @@ async fn glm_quota_keeps_precise_counts_and_only_plausible_resets() {
 }
 
 #[tokio::test]
+async fn bigmodel_reads_quota_and_available_balance_from_the_same_origin() {
+    let money =
+        json!({"success":true,"code":200,"data":{"availableBalance":12.34,"balance":15.00}});
+    let r = run(
+        "bigmodel",
+        &[],
+        vec![(BIGMODEL, glm_limits()), (BALANCE, Ok(money))],
+    )
+    .await
+    .unwrap();
+    assert_eq!(r["plan"], "Pro");
+    assert_eq!(r["items"][0]["value"]["amount"], "12.34");
+    assert_eq!(r["items"][0]["value"]["currency"], "CNY");
+    assert_eq!(r["items"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
 async fn bigmodel_supports_prepaid_only_and_independent_balance_failures() {
     let prepaid = Ok(json!({"success":false,"code":500,"msg":"当前用户不存在coding plan"}));
     let money = Ok(json!({"success":true,"data":{"availableBalance":null,"balance":"23.48"}}));
@@ -283,6 +300,12 @@ async fn bigmodel_supports_prepaid_only_and_independent_balance_failures() {
     .unwrap();
     assert_eq!(r["items"].as_array().unwrap().len(), 3);
     assert_eq!(r["warnings"].as_array().unwrap().len(), 2);
+    assert!(
+        r["warnings"][1]
+            .as_str()
+            .unwrap()
+            .contains("network or proxy")
+    );
 }
 
 #[tokio::test]
