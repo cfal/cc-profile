@@ -19,6 +19,10 @@ function metricText(v, percent, formatCount = count) {
   }
 }
 
+export function providerTitle(name, plan) {
+  return plan ? name + " (" + plan + ")" : name;
+}
+
 function providerName(account, descriptor) {
   return descriptor.name + (account.label ? " / " + account.label : "");
 }
@@ -92,8 +96,9 @@ export function mountProviders(root, {
     const name = providerName(a, descriptor);
     const check = refreshControl("Refresh " + name, () => refresh({id: a.id, revision: a.revision}));
     const body = el("div", {class: "quota-body"});
+    const title = el("span");
     const section = el("section", {class: "quota-card provider-card", "aria-label": name},
-      el("div", {class: "sectionhead"}, el("h3", {}, descriptor.name, a.label && el("span", {class: "quota-name"}, a.label)),
+      el("div", {class: "sectionhead"}, el("h3", {}, title, a.label && el("span", {class: "quota-name"}, a.label)),
         check.button), body);
     let last;
     function update(r) {
@@ -101,8 +106,8 @@ export function mountProviders(root, {
       const signature = JSON.stringify(r);
       if (last === signature) return;
       last = signature;
+      title.textContent = providerTitle(descriptor.name, r.snapshot?.plan);
       const meta = el("div", {class: "quota-meta"});
-      if (r.snapshot?.plan) meta.append(pill(r.snapshot.plan, "blue"));
       if (r.success_ms) meta.append(quotaTime(r.success_ms, "last-updated caption"));
       if (r.stale && r.snapshot) meta.append(pill("Stale", "amber"));
       if (!r.success_ms && !r.error) meta.append(caption(r.loading ? "Checking…" : "Not checked"));

@@ -1,4 +1,4 @@
-import {mountProviders, providerSettings} from "./providers.js";
+import {mountProviders, providerSettings, providerTitle} from "./providers.js";
 
 const $ = (s, root = document) => root.querySelector(s);
 const main = $("#main"),
@@ -871,8 +871,7 @@ function visibleWindows(c) {
     : windows;
 }
 function providerLabel(c) {
-  const plan = c.quota.snapshot?.plan;
-  return names[c.tool] + (plan ? " (" + plan + ")" : "");
+  return providerTitle(names[c.tool], c.quota.snapshot?.plan);
 }
 function quotaText(q) {
   return quotaStates[q.status] || "Unavailable";

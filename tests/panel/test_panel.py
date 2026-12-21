@@ -913,7 +913,7 @@ class Panel(unittest.TestCase):
             })[0], 201)
         data = service.api("GET", "providers")[1]
         for account in data["items"]:
-            account["reading"]["stale"] = False
+            account["reading"].update(stale=False, snapshot={"plan":"Pro", "items":[], "warnings":[]})
         with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
             page = browser.new_page()
             page.route("**/api/v1/providers", lambda route: route.fulfill(json=data))
@@ -923,6 +923,7 @@ class Panel(unittest.TestCase):
             cards = section.locator(".provider-card")
             expect(cards).to_have_attribute("aria-label", "Z.ai / Work")
             expect(cards).to_have_count(1)
+            expect(cards.locator("h3 span")).to_have_text(["Z.ai (Pro)", "Work"])
             for account in data["items"]:
                 account["enabled"] = not account["enabled"]
                 account["revision"] += 1
@@ -1037,7 +1038,7 @@ class Panel(unittest.TestCase):
         ]
         for a, values in zip(data["items"], metrics):
             a["reading"].update(stale=False, success_ms=now, snapshot={
-                "items": values, "warnings": [], "plan": "Pro" if a["provider"] in ("bigmodel","zai") else None})
+                "items": values, "warnings": [], "plan": {"bigmodel":"max", "zai":"Pro"}.get(a["provider"])})
         with sync_playwright() as pw, pw.chromium.launch(args=["--disable-dev-shm-usage"]) as browser:
             page = browser.new_page(viewport={"width": 1240, "height": 900}, locale="en-US")
             page.clock.set_fixed_time("2030-01-01T00:00:00Z")
@@ -1051,6 +1052,10 @@ class Panel(unittest.TestCase):
             self.open_grant_page(page, service, "dashboard")
             section = page.get_by_role("region", name="Other providers")
             expect(section).to_contain_text("$42.35")
+            bigmodel = section.get_by_role("region", name="BigModel")
+            expect(bigmodel.get_by_role("heading")).to_have_text("BigModel (max)")
+            expect(bigmodel.locator(".quota-meta .pill")).to_have_count(0)
+            expect(section.get_by_role("heading", name="Moonshot AI", exact=True)).to_be_visible()
             expect(section).to_contain_text("$0.00")
             expect(section).to_contain_text("¥128.50")
             expect(section).to_contain_text("72% left")
@@ -1091,6 +1096,7 @@ class Panel(unittest.TestCase):
             section.get_by_role("button", name="Refresh BigModel", exact=True).click()
             expect(section).to_contain_text("Connection failed.")
             expect(section).to_contain_text("Stale")
+            expect(bigmodel.get_by_role("heading")).to_have_text("BigModel (max)")
             expect(bar).to_have_class("stale-meter")
             expect(query).to_have_value("unfinished")
             self.assertEqual(checks, [{"id":data["items"][1]["id"],"revision":1}])
