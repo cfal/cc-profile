@@ -244,6 +244,35 @@ sys.exit(17)
             self.assertEqual((p.returncode, p.stdout), (1, ""))
             self.assertIn("Invalid launch plan", p.stderr)
 
+    def test_claude_fork_plan_must_keep_both_ids_arguments_and_sticky_decision(self):
+        source = "93000000-0000-4000-8000-000000000001"
+        message = "93000000-0000-4000-8000-000000000002"
+        child = "93000000-0000-4000-8000-000000000003"
+
+        def fork(parent=source, at=message, session=child):
+            checkpoint = ["--resume-session-at", at] if at else []
+            return ["--print", "--input-format", "stream-json", "--output-format=stream-json",
+                    "--resume=" + parent, "--fork-session", *checkpoint, "--session-id", session]
+
+        args = fork()
+        self.respond = lambda path, req: (200, dict(self.plan(req), decision="sticky"))
+        result = self.run_ccp("claude", *args)
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertEqual(json.loads(result.stdout)[0], args)
+        for changes in [{"decision": "round_robin"}, {"decision": "current"}, {"config_id": 0},
+                        {"argv": args[1:]}, {"argv": [*args, "--no-session-persistence"]},
+                        {"argv": fork(at=None)}, {"argv": fork(at=source)},
+                        {"argv": fork(session=message)}, {"argv": fork(parent=message)}]:
+            self.respond = lambda path, req: (200, dict(self.plan(req), decision="sticky") | changes)
+            result = self.run_ccp("claude", *args)
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertIn("Invalid launch plan", result.stderr)
+        self.respond = lambda path, req: (200, dict(self.plan(req), decision="sticky", argv=args))
+        for original in [["hello"], ["--resume=" + source]]:
+            result = self.run_ccp("claude", *original)
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertIn("Invalid launch plan", result.stderr)
+
     def test_denial_sends_override_names_not_values_and_does_not_retry(self):
         self.respond=lambda path,r:(409,{"message":"owner disabled"})
         for args, key in [(("claude","--resume","id"),"ANTHROPIC_API_KEY"), (("codex",),"CODEX_ACCESS_TOKEN"),

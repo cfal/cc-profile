@@ -151,9 +151,28 @@ For managed launches, `ccp` sends argv and cwd over a private Unix socket, appli
 - **Antigravity ACP:** A plain `agy acp` connection defers selection until the first new/load/resume request. Garcon can cold-reconnect by session ID without special launcher arguments. Before binding, `session/list` can browse enabled profiles on demand without advancing rotation. See [Antigravity setup and limits](antigravity.md).
 - **Resume:** copy the command from **Sessions**, normally from the original workspace. Only exact known native IDs are supported (opaque strings for ACP, UUIDs for Claude and Codex). A disabled/missing owner is a logged refusal, never a transfer or a replacement chat. Re-enable the owner to continue. If the underlying transcript was deleted or the login changed, the native tool can still refuse.
 - **Miscellaneous:** help/version flags, supported auth, doctor, features and MCP management commands use the default account. Without a default account, these commands do not launch. In Claude, `--help` shows help; the word `help` alone is a chat prompt.
-- **Unsupported:** `--last`, `claude -c`, pickers, CLI fork selectors, remote/background modes, hook or home overrides, and unrecognized routing-sensitive argument forms. The startup log is not the provider's activity history. In-app session navigation and raw native commands bypass the launcher.
+- **Unsupported:** `--last`, `claude -c`, pickers, CLI fork selectors outside the [Claude stream-JSON form](#fork-a-claude-session), remote/background modes, hook or home overrides, and unrecognized routing-sensitive argument forms. The startup log is not the provider's activity history. In-app session navigation and raw native commands bypass the launcher.
 
 Interactive Claude can dispatch a subcommand even after `--`. The router refuses ambiguous forms such as `ccp claude -- rc` and `ccp claude -- update`; to use a verb as a literal one-word prompt, use print mode, e.g. `ccp claude -p -- rc`.
+
+### Fork a Claude session
+
+For a client that sends and receives Claude stream-JSON messages, use `--print` with both formats set to `stream-json`. Run from the source workspace and replace the example IDs with the source session, the last message to include, and a new child session.
+
+```sh
+ccp claude --print --output-format stream-json --input-format stream-json \
+  --replay-user-messages --verbose --model sonnet \
+  --permission-mode default --permission-prompt-tool stdio \
+  --resume=11111111-1111-4111-8111-111111111111 --fork-session \
+  --resume-session-at=22222222-2222-4222-8222-222222222222 \
+  --session-id=33333333-3333-4333-8333-333333333333 -p ''
+```
+
+Omit `--resume-session-at` to fork the whole conversation. Specify each selector once and use lowercase hyphenated UUIDs. Both `--resume=<uuid>` and `--resume <uuid>` work, as do both forms of the child and message flags. Send input on stdin. The empty trailing prompt is optional.
+
+For managed sessions, CCP verifies the source owner and reserves the distinct child ID on that account before starting Claude. An unknown or unavailable owner or an already assigned child stops the launch. Forks leave the source binding and rotation unchanged and need no Default account. Resume the child later with `ccp claude --resume <child-uuid>`.
+
+Claude reads the history and validates the checkpoint. CCP forwards the native arguments, streams and exit status unchanged. If Claude rejects the checkpoint, CCP never retries. The child ID stays reserved even if Claude created no transcript. Use a fresh child ID for a new attempt.
 
 ### Update a native CLI
 
@@ -202,7 +221,7 @@ In the **executor** environment, point `CLAUDE_BINARY` and `GARCON_CODEX_CLI` at
 
 For managed subscriptions, Garcon's transcript access depends on the account CCP selects.
 
-- **Claude:** For bidirectional `--print` with `stream-json` input and output, CCP reserves a new `--session-id <uuid>` on the selected account. Garcon can reconnect with `--resume <uuid>`. Ordinary one-shots remain nonpersistent. Garcon [constructs the native transcript path before launching Claude](https://github.com/cfal/garcon/blob/6005227c755bf3d08829458f872b4016593013e9/crates/garcon-agent-claude/src/execution.rs#L75-L100), so file-based history, usage and forks may miss a routed transcript even when reconnect works.
+- **Claude:** For bidirectional `--print` with `stream-json` input and output, CCP reserves a new `--session-id <uuid>` on the selected account. Garcon can reconnect with `--resume <uuid>` and [fork a session](#fork-a-claude-session) on the source account. Ordinary one-shots remain nonpersistent. Garcon [constructs the native transcript path before launching Claude](https://github.com/cfal/garcon/blob/6005227c755bf3d08829458f872b4016593013e9/crates/garcon-agent-claude/src/execution.rs#L75-L100), so file-based history and usage can still miss a routed transcript.
 - **Codex:** Garcon's stock [app-server command](https://github.com/cfal/garcon/blob/6005227c755bf3d08829458f872b4016593013e9/crates/garcon-agent-codex/src/app_server/client.rs#L798-L818) can start, resume or fork without a launcher-only flag. CCP selects the account when Garcon sends the thread ID after initialization. Ephemeral background queries are also supported. Tools that scan a single filesystem home directly for usage history still see only that home.
 
 ## Proxies and quota

@@ -257,13 +257,14 @@ fn choose(
             },
         );
     }
+    // Check and reserve caller-supplied IDs in the same write transaction.
+    if let Intent::ClaudeStreamNew(child) | Intent::ClaudeStreamFork { child, .. } = &i.intent
+        && claude_bound(db, child)?
+    {
+        return Ok(reject("session_id_in_use"));
+    }
     match &i.intent {
         Intent::New | Intent::ClaudeStreamNew(_) | Intent::Print(_) => {
-            if let Intent::ClaudeStreamNew(id) = &i.intent
-                && claude_bound(db, id)?
-            {
-                return Ok(reject("session_id_in_use"));
-            }
             let all = configs(db, &req.tool)?;
             if !all.iter().any(|c| c.enabled) {
                 return Ok(reject("no_enabled_config"));
@@ -309,7 +310,7 @@ fn choose(
                 None => reject("quota_exhausted"),
             })
         }
-        Intent::Resume(uid) => {
+        Intent::Resume(uid) | Intent::ClaudeStreamFork { source: uid, .. } => {
             let binding = session_binding(db, &req.tool, uid)?;
             let owner = binding.as_ref().map(|(id, _)| *id);
             let owner = if i.agy_tui {
@@ -474,7 +475,12 @@ impl Prior {
             if self.reason == "identity_override" {
                 return Err(override_error(req));
             }
-            return Err(denial(&self.reason, c.as_ref(), self.native_id.as_deref()));
+            // Fork startups record the child, but an owner refusal names the source.
+            let id = match parsed.map(|i| &i.intent) {
+                Ok(Intent::ClaudeStreamFork { source, .. }) => Some(source.as_str()),
+                _ => self.native_id.as_deref(),
+            };
+            return Err(denial(&self.reason, c.as_ref(), id));
         }
         let i = parsed?;
         let valid = c.as_ref().is_some_and(|c| {
@@ -668,7 +674,9 @@ pub fn launch(store: &Store, build: &Build, req: &Request) -> Result<Plan> {
                     Intent::New => {
                         if req.tool == "claude" { id = Some(assign_claude(db, &c, &workspace, ms)?); }
                     }
-                    Intent::ClaudeStreamNew(uid) => insert_binding(db, "claude", uid, c.id, &workspace, "assigned", ms)?,
+                    Intent::ClaudeStreamNew(child) | Intent::ClaudeStreamFork { child, .. } => {
+                        insert_binding(db, "claude", child, c.id, &workspace, "assigned", ms)?;
+                    }
                     Intent::Print(_) => {}
                     Intent::Resume(uid) => {
                         if i.agy_tui {

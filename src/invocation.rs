@@ -12,6 +12,7 @@ pub use oneshot::CodexMcp;
 pub enum Intent {
     New,
     ClaudeStreamNew(String),
+    ClaudeStreamFork { source: String, child: String },
     Print(Vec<String>),
     Resume(String),
     Misc,
@@ -20,6 +21,7 @@ impl Intent {
     pub fn name(&self) -> &'static str {
         match self {
             Self::New | Self::ClaudeStreamNew(_) => "new",
+            Self::ClaudeStreamFork { .. } => "fork",
             Self::Print(_) => "print",
             Self::Resume(_) => "resume",
             Self::Misc => "misc",
@@ -35,10 +37,10 @@ impl Intent {
         }
     }
     pub fn id(&self) -> Option<&str> {
-        if let Self::Resume(id) | Self::ClaudeStreamNew(id) = self {
-            Some(id)
-        } else {
-            None
+        match self {
+            Self::Resume(id) | Self::ClaudeStreamNew(id) => Some(id),
+            Self::ClaudeStreamFork { child, .. } => Some(child),
+            _ => None,
         }
     }
 }
@@ -353,6 +355,8 @@ pub(crate) fn classify_for_log(
             | "--settings-file"
             | "--session-id"
             | "--resume"
+            | "--fork-session"
+            | "--resume-session-at"
             | "--permission-prompts"
             | "--permission-prompt-tool"
             | "--safe-mode"
@@ -455,7 +459,10 @@ fn parse_invocation(
     let mut words = Vec::new();
     let mut cd = false;
     let mut tail = false;
-    let mut claude_selector = None;
+    let mut claude_resume = None;
+    let mut claude_session_id = None;
+    let mut fork_session = false;
+    let mut resume_session_at = None;
     let mut canonical_selector = true;
     let (mut input_format, mut output_format) = (None, None);
     let mut repeated_format = false;
@@ -500,18 +507,22 @@ fn parse_invocation(
             {
                 help = true
             }
-            (true, "-r" | "--resume" | "--session-id") => {
-                if claude_selector.is_some() {
+            (true, "-r" | "--resume" | "--session-id" | "--resume-session-at") => {
+                let slot = match key {
+                    "--session-id" => &mut claude_session_id,
+                    "--resume-session-at" => &mut resume_session_at,
+                    _ => &mut claude_resume,
+                };
+                if slot.is_some() {
                     return Err(unsupported());
                 }
                 let raw = value().unwrap_or("");
                 let id = native_id(raw)?;
-                canonical_selector = raw == id;
-                claude_selector = Some(if key == "--session-id" {
-                    Intent::ClaudeStreamNew(id)
-                } else {
-                    Intent::Resume(id)
-                });
+                canonical_selector &= raw == id;
+                *slot = Some(id);
+            }
+            (true, "--fork-session") if inline.is_none() && !fork_session => {
+                fork_session = true;
             }
             (false, "-C" | "--cd") => {
                 let s = value()?;
@@ -786,11 +797,30 @@ fn parse_invocation(
         && !repeated_format
         && input_format == Some("stream-json")
         && output_format == Some("stream-json");
+    // Claude validates the optional checkpoint. Only the source and child
+    // participate in routing, and the original argv carries all three IDs.
+    let claude_selector = match (
+        claude_resume,
+        claude_session_id,
+        fork_session,
+        resume_session_at,
+    ) {
+        (Some(source), Some(child), true, _) if source != child => {
+            Some(Intent::ClaudeStreamFork { source, child })
+        }
+        (Some(id), None, false, None) => Some(Intent::Resume(id)),
+        (None, Some(id), false, None) => Some(Intent::ClaudeStreamNew(id)),
+        (None, None, false, None) => None,
+        _ => return Err(unsupported()),
+    };
     // Only bidirectional print on stdin may allocate a caller-selected ID.
     // An argv prompt alone (including a selector after "--") never does.
-    let allocating = matches!(claude_selector, Some(Intent::ClaudeStreamNew(_)));
+    let allocating = matches!(
+        claude_selector,
+        Some(Intent::ClaudeStreamNew(_) | Intent::ClaudeStreamFork { .. })
+    );
     if (allocating || replay_user || permission_stdio) && (!duplex || help)
-        || allocating && words.iter().any(|(word, _)| !word.is_empty())
+        || allocating && !matches!(words.as_slice(), [] | [("", _)])
     {
         return Err(unsupported());
     }
@@ -1047,6 +1077,111 @@ mod tests {
         }
         assert!(parse("claude", &["--print", &selector, "-p", ""]).is_err());
     }
+    #[test]
+    fn claude_stream_forks_require_an_exact_source_child_and_protocol() {
+        let source = "9e230000-0000-4000-8000-000000000001";
+        let child = "9e230000-0000-4000-8000-000000000002";
+        let message = "9e230000-0000-4000-8000-000000000003";
+        let resume = format!("--resume={source}");
+        let session = format!("--session-id={child}");
+        let at = format!("--resume-session-at={message}");
+        let whole = [
+            "-p",
+            "--input-format=stream-json",
+            "--output-format=stream-json",
+            &resume,
+            "--fork-session",
+            &session,
+        ];
+        let parsed = parse("claude", &whole).unwrap();
+        assert_eq!(
+            parsed.intent,
+            Intent::ClaudeStreamFork {
+                source: source.into(),
+                child: child.into(),
+            }
+        );
+        assert_eq!(parsed.intent.id(), Some(child));
+        assert_eq!(parsed.intent.name(), "fork");
+        assert!(!parsed.intent.rotates());
+
+        let checkpoint = [
+            "--session-id",
+            child,
+            "--input-format",
+            "stream-json",
+            "--fork-session",
+            "--resume-session-at",
+            message,
+            "--output-format",
+            "stream-json",
+            "-r",
+            source,
+            "--print",
+            "",
+        ];
+        assert_eq!(parse("claude", &checkpoint).unwrap().intent, parsed.intent);
+        let mut attached = whole.to_vec();
+        attached.push(&at);
+        assert_eq!(parse("claude", &attached).unwrap().intent, parsed.intent);
+
+        // Drop one required flag at a time, including the fork marker.
+        for index in 0..whole.len() {
+            let mut bad = whole.to_vec();
+            bad.remove(index);
+            assert!(parse("claude", &bad).is_err(), "{bad:?}");
+        }
+        for (from, to) in [
+            (source, child),
+            (source, &source.to_uppercase()),
+            (child, &child.to_uppercase()),
+            (message, &message.to_uppercase()),
+            (source, "latest"),
+            (child, ""),
+            (message, "not-a-uuid"),
+            ("stream-json", "text"),
+            ("--fork-session", "--fork-session=true"),
+            ("--fork-session", "--verbose"),
+            ("", "prompt"),
+        ] {
+            let mut bad = checkpoint;
+            *bad.iter_mut().find(|arg| **arg == from).unwrap() = to;
+            assert!(parse("claude", &bad).is_err(), "{bad:?}");
+        }
+        for extra in [
+            "--fork-session",
+            &resume,
+            &session,
+            &at,
+            "--resume-session-at",
+            "--help",
+            "--no-session-persistence",
+            "--safe-mode",
+            "--continue",
+            "--input-format=stream-json",
+            "--output-format=text",
+            "",
+        ] {
+            let mut bad = checkpoint.to_vec();
+            bad.push(extra);
+            assert!(parse("claude", &bad).is_err(), "{bad:?}");
+        }
+        for selector in [&resume, &session] {
+            let bad = [whole[0], whole[1], whole[2], selector, &at];
+            assert!(parse("claude", &bad).is_err(), "{bad:?}");
+        }
+        for tool in ["codex", "agy"] {
+            assert!(parse(tool, &whole).is_err());
+        }
+        // An option operand and a literal prompt cannot request a fork.
+        assert_eq!(
+            parse("claude", &["--name=--fork-session", "--", &at])
+                .unwrap()
+                .intent,
+            Intent::New
+        );
+    }
+
     #[test]
     fn print_switches_preserve_option_arity_and_literal_prompts() {
         for marker in ["-p", "--print"] {

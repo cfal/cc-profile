@@ -68,6 +68,8 @@ That is all you need for one account. To try rotation, add and enable a second a
 
 **Sessions** is the easiest way to resume: find the session, copy its command, and run it from the intended workspace. AgY also accepts `--resume <uuid>` and `-r <uuid>`. Use an exact ID, not a picker or “most recent”: different accounts have different histories. For Codex and AgY, a startup may show **Unknown** even after a saved session appears. CCP can identify the account from the saved file without knowing which terminal created it.
 
+**[Claude session forks](docs/reference.md#fork-a-claude-session)** require bidirectional stream-JSON mode. Use `--resume <source-uuid> --fork-session --session-id <fresh-child-uuid>` to fork the whole conversation. Add `--resume-session-at <message-uuid>` to stop at that message. Both sessions stay on the source account, and the next new chat keeps its place in rotation.
+
 **For editors and other clients:** configure the executable as `ccp` with arguments `["agy", "acp"]` or `["codex", "app-server"]` for the corresponding protocol. Clients that expect a provider-named executable can use a [launcher symlink on PATH](docs/reference.md#shells-and-automation). Leave the genuine provider binary installed; don't replace it with the symlink. See the [Garcon setup](docs/reference.md#garcon-executors) for executor settings and history limitations.
 
 **Custom providers** run directly in the caller's native home when you supply a Claude `ANTHROPIC_BASE_URL` or a [supported Codex provider definition](docs/reference.md#custom-endpoints). These launches skip account rotation and profile proxy settings. Keep the caller's home separate from managed accounts.

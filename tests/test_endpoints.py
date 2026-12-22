@@ -99,6 +99,10 @@ class Endpoints(unittest.TestCase):
         self.invoke("claude", start(managed), {}, first["home"])
         self.invoke("claude", start(external), self.claude)
         self.invoke("claude", resume(external), self.claude)
+        child = str(uuid.uuid4())
+        self.invoke("claude", [*STREAM, "--resume=" + external, "--fork-session",
+                               "--session-id=" + child, "-p", ""], self.claude)
+        self.invoke("claude", resume(child), self.claude)
         self.invoke("claude", resume(managed), self.claude, code=31)
         self.invoke("claude", resume(managed), {}, first["home"])
         self.invoke("claude", start(str(uuid.uuid4())), {}, second["home"])
@@ -107,6 +111,7 @@ class Endpoints(unittest.TestCase):
                          [("new",first["id"]), ("resume",first["id"]), ("new",second["id"])])
         sessions = s.api("GET", "sessions?tool=claude")[1]["items"]
         self.assertNotIn(external, [r["native_id"] for r in sessions])
+        self.assertNotIn(child, [r["native_id"] for r in sessions])
 
     def test_codex_custom_launches_leave_managed_threads_and_rotation_alone(self):
         s = self.s

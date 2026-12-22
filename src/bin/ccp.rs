@@ -38,6 +38,8 @@ const HELP: &str = "Usage: ccp <claude|codex|agy> [native arguments...]
   ccp codex exec --json 'review these changes'
   ccp codex exec --ephemeral --sandbox read-only 'summarize'
   ccp claude --resume <session-uuid>
+  ccp claude --print --verbose --input-format stream-json --output-format stream-json
+    --resume <source-uuid> --fork-session [--resume-session-at <message-uuid>] --session-id <child-uuid>
   ccp codex resume <session-uuid>
   ccp codex app-server [--for-session <uuid>]
   ccp agy
@@ -142,21 +144,29 @@ fn validate<'a>(plan: &'a Plan, req: &Request) -> Result<(&'a str, Option<Invoca
     if req.login_profile.is_none()
         && (req.tool != "claude"
             || native_update(&req.tool, &req.argv)
+            || plan.argv != req.argv
             || req
                 .argv
                 .iter()
-                .any(|a| matches!(a.as_str(), "-p" | "--print")))
+                .any(|a| matches!(a.as_str(), "-p" | "--print" | "--fork-session")))
     {
         let i = classify(&req.tool, &req.argv, &req.cwd)?;
         if req.tool == "claude" && i.intent == Intent::New {
-            // A literal "-p" after "--" is chat text. New Claude chats get a daemon-assigned ID.
+            // A literal flag after "--" can be chat text. The daemon may only
+            // prepend a session ID to a new chat, never turn it into a fork.
+            if plan.argv != req.argv
+                && !matches!(plan.argv.as_slice(), [flag, id, rest @ ..]
+                    if flag == "--session-id" && Uuid::parse_str(id).is_ok() && rest == req.argv)
+            {
+                return Err(invalid());
+            }
             return Ok((path, None));
         }
         let valid_decision = match i.intent {
             Intent::New | Intent::ClaudeStreamNew(_) | Intent::Print(_) => {
                 RoutingMode::parse(&plan.decision).is_some()
             }
-            Intent::Resume(_) => plan.decision == "sticky",
+            Intent::Resume(_) | Intent::ClaudeStreamFork { .. } => plan.decision == "sticky",
             Intent::Misc => plan.decision == DEFAULT_ACCOUNT_DECISION,
         };
         if plan.argv != i.intent.argv(&req.argv) || !valid_decision || plan.config_id <= 0 {

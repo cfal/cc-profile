@@ -124,6 +124,144 @@ fn claude_stream_id_is_claimed_once_and_exact_replay_does_not_rotate() {
 }
 
 #[test]
+fn claude_stream_fork_stays_on_source_owner_and_claims_child_once() {
+    let f = Fixture::new();
+    let exe = build();
+    let a = f.add("claude", "source-owner");
+    let b = f.add("claude", "other");
+    f.store.set_default_account("claude", Some(b.id)).unwrap();
+    let source = "9e230000-0000-4000-8000-000000000001";
+    let child = "9e230000-0000-4000-8000-000000000002";
+    let stream = |args: &[&str]| {
+        let mut r = req(
+            &f,
+            "claude",
+            &[
+                "--print",
+                "--input-format=stream-json",
+                "--output-format=stream-json",
+            ],
+            &exe,
+        );
+        r.argv.extend(args.iter().map(|s| s.to_string()));
+        r
+    };
+    let fork = |id: &str| stream(&["--resume", source, "--fork-session", "--session-id", id]);
+    let route = |r: &Request| launch(&f.store, &exe, r);
+    assert_eq!(
+        route(&stream(&["--session-id", source])).unwrap().config_id,
+        a.id
+    );
+    let sessions = || f.store.page(true, &Page::default()).unwrap()["items"].clone();
+    let original = sessions();
+    let request = fork(child);
+    assert!(should_refresh_quota(&f.store, &exe, &stream(&[])).unwrap());
+    assert!(!should_refresh_quota(&f.store, &exe, &request).unwrap());
+    let plan = route(&request).unwrap();
+    assert_eq!(
+        (plan.config_id, plan.decision.as_str(), &plan.argv),
+        (a.id, "sticky", &request.argv)
+    );
+    assert_eq!(route(&request).unwrap(), plan);
+    assert_eq!(route(&fork(child)).unwrap_err().1, "session_id_in_use");
+    assert_eq!(
+        route(&stream(&["--session-id", child])).unwrap_err().1,
+        "session_id_in_use"
+    );
+    let rows = sessions();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[1], original[0]);
+    assert_eq!(rows[0]["native_id"], child);
+    assert_eq!(rows[0]["config_id"], a.id);
+    assert_eq!(rows[0]["evidence"], "assigned");
+
+    let other = "9e230000-0000-4000-8000-000000000003";
+    assert_eq!(
+        route(&stream(&["--session-id", other])).unwrap().config_id,
+        b.id
+    );
+    assert_eq!(route(&fork(other)).unwrap_err().1, "session_id_in_use");
+    let another = "9e230000-0000-4000-8000-000000000004";
+    assert_eq!(route(&fork(another)).unwrap().config_id, a.id);
+    // The cursor was on B. Even a successful fork onto A must leave it there.
+    assert_eq!(route(&stream(&[])).unwrap().config_id, a.id);
+
+    f.store
+        .edit(a.id, &json!({"revision":a.revision,"enabled":false}))
+        .unwrap();
+    assert_eq!(route(&request).unwrap_err().1, "stale_plan");
+    let denied = fork("9e230000-0000-4000-8000-000000000005");
+    for _ in 0..2 {
+        let err = route(&denied).unwrap_err();
+        assert_eq!(err.1, "owner_disabled");
+        assert!(err.2.contains(source));
+    }
+}
+
+#[test]
+fn claude_fork_reservation_is_atomic_and_survives_exec_failure() {
+    use ccpd::routing::{Failure, exec_failure};
+    let f = Fixture::new();
+    let exe = build();
+    let owner = f.add("claude", "first");
+    f.add("claude", "second");
+    let route = |r: &Request| launch(&f.store, &exe, r);
+    let source = &route(&req(&f, "claude", &[], &exe)).unwrap().argv[1];
+    let child = "9e230000-0000-4000-8000-000000000006";
+    let mut fork = req(
+        &f,
+        "claude",
+        &[
+            "-p",
+            "--input-format=stream-json",
+            "--output-format=stream-json",
+            "--resume",
+            source,
+            "--fork-session",
+            "--session-id",
+            child,
+        ],
+        &exe,
+    );
+    f.store
+        .db()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_fork BEFORE INSERT ON launches
+         WHEN NEW.intent = 'fork' BEGIN SELECT RAISE(ABORT,'failed audit insert'); END;",
+        )
+        .unwrap();
+    assert_eq!(route(&fork).unwrap_err().1, "conflict");
+    f.store
+        .db()
+        .unwrap()
+        .execute_batch("DROP TRIGGER fail_fork")
+        .unwrap();
+    // The failed transaction rolled back the child. A delivered plan retains it.
+    assert_eq!(route(&fork).unwrap().config_id, owner.id);
+    exec_failure(
+        &f.store,
+        &Failure {
+            request_id: fork.request_id.clone(),
+            ticket: fork.ticket.clone(),
+            errno: libc::ENOENT,
+        },
+    )
+    .unwrap();
+    assert_eq!(route(&fork).unwrap_err().1, "stale_plan");
+    fork.request_id = Uuid::new_v4().to_string();
+    assert_eq!(route(&fork).unwrap_err().1, "session_id_in_use");
+    for id in [source.as_str(), child] {
+        assert_eq!(
+            route(&req(&f, "claude", &["--resume", id], &exe))
+                .unwrap()
+                .config_id,
+            owner.id
+        );
+    }
+}
+
+#[test]
 fn agy_tui_resume_replay_rechecks_the_saved_conversation_with_native_options() {
     use std::os::unix::fs::DirBuilderExt;
 
