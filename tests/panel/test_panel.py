@@ -387,7 +387,7 @@ class Panel(unittest.TestCase):
             expect(page.get_by_role("heading",name="ACP work",exact=True)).to_be_visible()
             expect(page.get_by_text("No saved login", exact=True)).to_be_visible()
             status = page.get_by_role("status", name="Sign-in status")
-            check = status.locator("use[href='/icons.svg#check']")
+            check = status.locator("use[href='#icon-check']")
             expect(check).to_have_count(0)
             self.assertNotIn("POST", probes)
             verify = page.get_by_role("button", name="Refresh sign-in status")
@@ -718,7 +718,7 @@ class Panel(unittest.TestCase):
             page.get_by_role("button",name="Sign in").click()
             expect(page.get_by_text("Signed in: work@example.test",exact=True)).to_be_visible()
             status = page.get_by_role("status", name="Sign-in status")
-            check = status.locator("use[href='/icons.svg#check']")
+            check = status.locator("use[href='#icon-check']")
             expect(check).to_be_visible()
             endpoint = f"**/accounts/{a['id']}/identity"
             held = []
@@ -757,7 +757,7 @@ class Panel(unittest.TestCase):
             expect(status).to_have_text("Signed in: " + email)
             glyph = status.locator("svg")
             expect(glyph).to_have_attribute("aria-hidden", "true")
-            expect(glyph.locator("use")).to_have_attribute("href", "/icons.svg#check")
+            expect(glyph.locator("use")).to_have_attribute("href", "#icon-check")
             expect(glyph.locator("use")).to_be_visible()
             for scheme in ("light", "dark"):
                 page.emulate_media(color_scheme=scheme)
@@ -1877,6 +1877,46 @@ class Panel(unittest.TestCase):
                        for w, v in zip((0.2126, 0.7152, 0.0722), rgb))
         low, high = sorted(map(luminance, (border, surface)))
         self.assertGreaterEqual((high + 0.05) / (low + 0.05), 3, f"{border} against {surface}")
+
+    def test_mobile_dashboard_icons_render_without_an_external_sprite(self):
+        service = self.start_service()
+        self.enabled_profile(service, "codex")
+        with sync_playwright() as pw:
+            engines = [pw.chromium]
+            if Path(pw.webkit.executable_path).is_file():
+                engines.append(pw.webkit)
+            for engine in engines:
+                with self.subTest(browser=engine.name), engine.launch() as browser:
+                    self.check_mobile_icons(browser.new_page(**pw.devices["iPhone 13"]), service)
+
+    def check_mobile_icons(self, page, service):
+        page.route("**/icons.svg*", lambda route: route.abort())
+
+        def check_icon(control, name):
+            svg = control.locator("svg")
+            expect(svg).to_be_visible()
+            # The outer SVG keeps its CSS dimensions even when the drawing is missing.
+            self.assertTrue(svg.evaluate("""svg => {
+                const box = svg.getBBox();
+                return box.width > 0 && box.height > 0;
+            }"""), name)
+            expect(svg.locator("use")).to_have_attribute("href", "#icon-" + name)
+
+        page.goto(f"http://127.0.0.1:{service.port}/#dashboard")
+        check_icon(page.locator(".brandmark"), "route")
+        page.get_by_label("Password", exact=True).fill(service.password)
+        page.get_by_role("button", name="Sign in").click()
+        check_icon(page.get_by_role("link", name="Dashboard"), "activity")
+        check_icon(page.locator("#dashboard-refresh"), "refresh-cw")
+        check_icon(page.get_by_role("button", name="Refresh quota"), "refresh-cw")
+        check_icon(page.get_by_role("button", name="Use reset (2)"), "layers")
+        eye = page.get_by_role("button", name="Hide names in dashboard")
+        check_icon(eye, "eye")
+        eye.click()
+        check_icon(page.get_by_role("button", name="Show names in dashboard"), "eye-off")
+        theme = page.locator("#theme")
+        theme.click()
+        check_icon(theme, "sun")
 
     def test_favicons_load_before_sign_in(self):
         service = self.start_service()

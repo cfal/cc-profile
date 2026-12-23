@@ -18,7 +18,7 @@ function applyTheme(preference) {
   const value = Object.hasOwn(themeModes, preference) ? preference : "system";
   document.documentElement.dataset.theme = value;
   const {icon, next} = themeModes[value];
-  $("use", themeButton).setAttribute("href", "/icons.svg#" + icon);
+  setIcon($("use", themeButton), icon);
   themeButton.title = "Theme: " + value + ". Switch to " + next + ".";
   themeButton.setAttribute("aria-label", themeButton.title);
 }
@@ -120,12 +120,15 @@ function el(tag, props = {}, ...children) {
   );
   return n;
 }
+function setIcon(use, name) {
+  use.setAttribute("href", "#icon-" + name);
+}
 function icon(name) {
   const ns = "http://www.w3.org/2000/svg",
     svg = document.createElementNS(ns, "svg"),
     use = document.createElementNS(ns, "use");
   svg.setAttribute("aria-hidden", "true");
-  use.setAttribute("href", "/icons.svg#" + name);
+  setIcon(use, name);
   svg.append(use);
   return svg;
 }
@@ -1272,7 +1275,7 @@ function dashboardNames(alwaysHide) {
   function syncButton() {
     button.title = hidden ? "Show names in dashboard" : "Hide names in dashboard";
     button.setAttribute("aria-label", button.title);
-    $("use", button).setAttribute("href", "/icons.svg#" + (hidden ? "eye-off" : "eye"));
+    setIcon($("use", button), hidden ? "eye-off" : "eye");
   }
   syncButton();
   return {bind, button, get hidden() { return hidden; }};

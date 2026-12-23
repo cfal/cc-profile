@@ -327,15 +327,6 @@ pub fn web(s: Shared) -> Router {
             }),
         )
         .route(
-            "/icons.svg",
-            get(|| async {
-                (
-                    [("content-type", "image/svg+xml")],
-                    include_str!("../../../web/icons.svg"),
-                )
-            }),
-        )
-        .route(
             "/LUCIDE-LICENSE.txt",
             get(|| async { include_str!("../../../web/LUCIDE-LICENSE.txt") }),
         )
