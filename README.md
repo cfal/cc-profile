@@ -4,7 +4,7 @@ Use multiple Claude Code, Codex, or Antigravity accounts on one Linux machine wi
 
 `ccp` is the launcher. `ccpd` is the local router and serves the web panel. You still use the real provider CLI, its sign-in flow, and your existing subscription. You only need to install the providers you use.
 
-**Antigravity requires native AgY 1.6.1 exactly.** CCP uses undocumented `--gemini_dir` and `--app_data_dir` flags to keep Google logins and histories separate while preserving your normal `HOME`. CCP refuses other AgY versions until the [upgrade checks](docs/antigravity.md#verifying-an-agy-upgrade) pass and the version requirement is updated.
+**Antigravity requires native AgY 1.6.4 exactly.** CCP uses undocumented `--gemini_dir` and `--app_data_dir` flags to keep Google logins and histories separate while preserving your normal `HOME`. CCP refuses other AgY versions until the [upgrade checks](docs/antigravity.md#verifying-an-agy-upgrade) pass and the version requirement is updated.
 
 ## Quickstart
 
@@ -64,7 +64,7 @@ That is all you need for one account. To try rotation, add and enable a second a
 | Check the default account | `ccp claude auth status` | `ccp codex login status` | `ccp agy models` (catalog access) |
 | Update the native CLI | `ccp claude update` or `ccp claude upgrade` | `ccp codex update` | `ccp agy update` |
 
-**Native updates** require an enabled **Default** account for that tool, even with only one account. The updater runs with that profile and its proxy settings. It can change the installation shared by all accounts. **Updating AgY away from 1.6.1 blocks further managed AgY launches** until the [version requirement](docs/antigravity.md#verifying-an-agy-upgrade) is met.
+**Native updates** require an enabled **Default** account for that tool, even with only one account. The updater runs with that profile and its proxy settings. It can change the installation shared by all accounts. **Updating AgY away from 1.6.4 blocks further managed AgY launches** until the [version requirement](docs/antigravity.md#verifying-an-agy-upgrade) is met.
 
 **Sessions** is the easiest way to resume: find the session, copy its command, and run it from the intended workspace. AgY also accepts `--resume <uuid>` and `-r <uuid>`. Use an exact ID, not a picker or “most recent”: different accounts have different histories. For Codex and AgY, a startup may show **Unknown** even after a saved session appears. CCP can identify the account from the saved file without knowing which terminal created it.
 

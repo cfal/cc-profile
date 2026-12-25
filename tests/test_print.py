@@ -16,7 +16,7 @@ NATIVE = r'''
 import json, os, pathlib, sys
 tool = pathlib.Path(sys.argv[0]).name
 if sys.argv[1:] == ["--version"]:
-    print({"claude":"2.1.329 (Claude Code)", "codex":"codex-cli 0.171.0", "agy":"1.6.1"}[tool])
+    print({"claude":"2.1.329 (Claude Code)", "codex":"codex-cli 0.171.0", "agy":"1.6.4"}[tool])
     sys.exit()
 args = sys.argv[1:]
 if tool == "agy":

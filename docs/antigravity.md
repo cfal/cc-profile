@@ -1,10 +1,10 @@
 # Antigravity on Linux
 
-**CCP requires the native AgY CLI to report exactly `1.6.1`.** The global `--gemini_dir` and `--app_data_dir` options are undocumented. They select the account's settings, Google login and conversation store while keeping the caller's `HOME`. A change in how AgY parses these options could send a request to the wrong account. The version requirement covers all managed AgY commands, including ACP and background workers.
+**CCP requires the native AgY CLI to report exactly `1.6.4`.** The global `--gemini_dir` and `--app_data_dir` options are undocumented. They select the account's settings, Google login and conversation store while keeping the caller's `HOME`. A change in how AgY parses these options could send a request to the wrong account. The version requirement covers all managed AgY commands, including ACP and background workers.
 
 The daemon checks the installed binary at startup and detects executable replacements. CCP also runs a local `--version` check before each managed AgY process starts, including when a wrapper stays in place. A failed check or different version blocks the command. CCP sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for managed launches and removes `AGY_CLI_VERSION_OVERRIDE`. It does not contact a release service to decide whether to launch. **Settings → Binary versions** shows the installed version and the requirement on a mismatch. Use **Refresh** after changing a package behind a wrapper.
 
-`ccp agy update` explicitly runs Google's updater with the enabled **Default** account and its proxy settings. **Installing any version other than 1.6.1 blocks subsequent managed AgY commands, including another update.** Restore the verified binary or install a CCP release that supports the new version.
+`ccp agy update` explicitly runs Google's updater with the enabled **Default** account and its proxy settings. **Installing any version other than 1.6.4 blocks subsequent managed AgY commands, including another update.** Restore the verified binary or install a CCP release that supports the new version.
 
 ## Verifying an AgY upgrade
 
@@ -12,6 +12,18 @@ The daemon checks the installed binary at startup and detects executable replace
 2. Use an offline Linux namespace without a desktop bus, a disposable caller home and two private profiles. Verify the [storage arguments](#credentials-and-keyrings) by tracing file paths for the TUI, exact resume, print, models, quota, ACP login and browsing. Confirm that Google token lookups, settings and saved conversations stay in the chosen profile while tools see the caller's home. Never use live credentials or inspect token or transcript contents.
 3. In a test checkout, update `agy::VERIFIED_VERSION` and the fixture versions for the candidate. Run the [repository checks](../AGENTS.md#verification), setting `CCP_TEST_AGY` to its absolute path. Confirm that an exact resume still uses the saved owner while another account is next to rotate. Check refusal of adjacent versions and failure without an unscoped retry.
 4. Record the version, commands and limits of the evidence here. Only ship the new pin after rechecking storage behavior. Install matching `ccp` and `ccpd` builds and restart the daemon. Refreshing the version display alone cannot change the pin.
+
+### 1.6.4 verification (Linux x86-64, 2026-12-25)
+
+Google's [1.6.4 archive](https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz) matched the release manifest's SHA-512. The executable reported `1.6.4`. Root, `acp` and `models` help each matched 1.6.1 byte for byte. The [storage arguments](#credentials-and-keyrings) still worked. Global hyphenated options and storage options placed after `models` still failed.
+
+**Signed out, offline.** File traces across 38 runs per version showed the same profile selection on 1.6.1 and 1.6.4. We tested the TUI, exact resume, print, `models`, both `-p /usage` formats, `usage --json`, `update`, ACP login, `session/list` and `session/new` with two disposable profiles. Account files opened only under the selected profile. Native logs confirmed file-based token storage. Changing the relative app directory moved the token lookup and conversation database, confirming that AgY honored both flags.
+
+The `--process-per-session` worker kept the caller's `HOME` and `XDG_CONFIG_HOME`. Both versions still checked the caller's `~/.gemini/extensions` in the TUI and probed the selected profile's `.gemini/antigravity/conversations` when the dummy resume file was invalid.
+
+**CCP checks.** In a test checkout pinned to 1.6.4, `--conversation`, `--resume` and `-r` opened the owner's dummy file. The next `-p /clear` used the other profile. Pairing either CCP build with the other native version blocked models, print and update before account selection. Fixtures verified adjacent-version rejection and no retry without storage flags. With invalid login markers, both versions could wait for sign-in during `-p /usage` after opening the correct token file. Authenticated restore, token renewal and live quota remain unverified.
+
+**Browsing change.** [Google's 1.6.4 release notes](https://github.com/google-antigravity/antigravity-cli/blob/d7c413c43d8e5c2f995c7e4181aa473fb46fc652/CHANGELOG.md#164) say ACP `session/list` omits new headless runs until resumed interactively, regardless of `showHeadlessSessions`. CCP can still discover a saved file for terminal resume. That discovery alone cannot authorize an ACP load.
 
 ## Set up a profile
 
@@ -64,7 +76,7 @@ CCP supplies the selected profile's absolute Gemini directory and a relative app
 | ACP, including login and browse workers | Append `--gemini-dir <profile>/.gemini --app-data-dir antigravity-cli` after the ACP arguments. |
 | Terminal UI, exact terminal resume, print, models, quota and update | Prepend `--gemini_dir=<profile>/.gemini --app_data_dir=antigravity-cli` before any other arguments. |
 
-The global options are **undocumented** on Linux 1.6.1. Only `acp --help` lists both spellings. Neither root help nor `models --help` lists them. For example, CCP runs `agy --gemini_dir=/absolute/profile/.gemini --app_data_dir=antigravity-cli models`. The root parser rejects hyphenated spellings and `models` rejects these options after the subcommand. CCP refuses caller-supplied storage overrides. If a native build rejects the options, CCP does not retry against the caller's account.
+The global options are **undocumented** on Linux 1.6.4. Only `acp --help` lists both spellings. Neither root help nor `models --help` lists them. For example, CCP runs `agy --gemini_dir=/absolute/profile/.gemini --app_data_dir=antigravity-cli models`. The root parser rejects hyphenated spellings and `models` rejects these options after the subcommand. CCP refuses caller-supplied storage overrides. If a native build rejects the options, CCP does not retry against the caller's account.
 
 In a signed-out Linux test with native AgY 1.6.1, `ccp agy update` ran `agy --gemini_dir=<profile>/.gemini --app_data_dir=antigravity-cli update`. The explicit check ran even with `AGY_CLI_DISABLE_AUTO_UPDATE=true`. It created `<profile>/.gemini/antigravity-cli/updater` and left the caller's `.gemini` untouched. Network isolation blocked the manifest fetch, so the test did not install an update. A fixture verified proxy selection and exit status forwarding.
 

@@ -4,7 +4,7 @@ For installation and your first chat, start with the [quickstart](../README.md#q
 
 ## Native executables
 
-**Antigravity CLI must report exactly `1.6.1`.** CCP relies on undocumented global storage flags. Other versions are refused until [the upgrade checks](antigravity.md#verifying-an-agy-upgrade) pass and CCP is updated. Claude Code 2.1.329 and Codex CLI 0.171.0 remain test baselines. Neither requires an exact version.
+**Antigravity CLI must report exactly `1.6.4`.** CCP relies on undocumented global storage flags. Other versions are refused until [the upgrade checks](antigravity.md#verifying-an-agy-upgrade) pass and CCP is updated. Claude Code 2.1.329 and Codex CLI 0.171.0 remain test baselines. Neither requires an exact version.
 
 If upgrading from the Python tool, run `uv tool uninstall cc-profile` before the Cargo install so the old entry points do not shadow the binaries.
 
@@ -97,7 +97,7 @@ Run `ccp agy` to open the native terminal UI in the current workspace with the s
 
 AgY accepts `ccp agy --resume <uuid>` and `ccp agy -r <uuid>` as aliases for `--conversation`. CCP does not guess which account to use for `--continue`.
 
-Use `ccp login <profile-id>` for native Google sign-in, then configure the harness to launch `ccp agy acp`. All AgY launches preserve the spawning process's `HOME` and `XDG_CONFIG_HOME` for tools. CCP selects the profile's Google login and history with ACP options or, for terminal chats, print, models and quota, the global `--gemini_dir` and `--app_data_dir` flags verified on Linux 1.6.1. A private runtime keeps the desktop keyring out of these launches. Profiles using the same config directory can share plugin credentials. See [Antigravity setup and verification limits](antigravity.md).
+Use `ccp login <profile-id>` for native Google sign-in, then configure the harness to launch `ccp agy acp`. All AgY launches preserve the spawning process's `HOME` and `XDG_CONFIG_HOME` for tools. CCP selects the profile's Google login and history with ACP options or, for terminal chats, print, models and quota, the global `--gemini_dir` and `--app_data_dir` flags verified on Linux 1.6.4. A private runtime keeps the desktop keyring out of these launches. Profiles using the same config directory can share plugin credentials. See [Antigravity setup and verification limits](antigravity.md).
 
 ### Codex launches
 

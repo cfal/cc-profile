@@ -44,7 +44,7 @@ class NativeACP(unittest.TestCase):
     def test_upstream_storage_flags_by_command(self):
         s = self.service
         report = s.api("GET", "versions")[1]["agy"]
-        self.assertEqual(report, {"version":"1.6.1", "required_version":"1.6.1", "supported":True})
+        self.assertEqual(report, {"version":"1.6.4", "required_version":"1.6.4", "supported":True})
         # Global underscore flags are undocumented. Recheck their behavior on
         # disposable profiles before admitting a new native version.
         for command in ([], ["models"], ["acp"]):
@@ -123,7 +123,7 @@ class NativeACP(unittest.TestCase):
         alias.parent.mkdir()
         alias.symlink_to(svc.LAUNCHER)
         s.env["PATH"] = str(alias.parent) + ":" + s.env["PATH"]
-        # Native 1.6.1 labels the Google sign-in choice "Continue with Google".
+        # Native 1.6.4 labels the Google sign-in choice "Continue with Google".
         sign_in = "Google OAuth|Continue with Google"
         p = hty("run", "--name", name, "--snapshot", "--wait-until-regex", sign_in, "--timeout", "10000",
                 "--", "env", "-i", "-C", str(s.root), "TERM=xterm-256color",
