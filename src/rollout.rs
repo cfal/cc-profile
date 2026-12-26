@@ -43,7 +43,7 @@ fn digits(s: &[u8], width: usize) -> Option<u16> {
 fn date(year: u16, month: u16, day: u16) -> Option<Date> {
     Date::from_calendar_date(year.into(), Month::try_from(month as u8).ok()?, day as u8).ok()
 }
-fn thread(name: &[u8]) -> Option<Uuid> {
+pub(crate) fn thread(name: &[u8]) -> Option<Uuid> {
     let stem = name
         .strip_suffix(b".zst")
         .unwrap_or(name)
@@ -356,7 +356,8 @@ fn mark(db: &Connection, id: Uuid, owner: i64) -> Result<()> {
         .prepare_cached(
             "INSERT INTO sessions(tool,native_id,owner,evidence,bound_ms,saved_file_seen_ms)
         VALUES('codex',?1,?2,'saved_file',?3,?3)
-        ON CONFLICT(tool,native_id) DO UPDATE SET saved_file_seen_ms=excluded.saved_file_seen_ms
+        ON CONFLICT(tool,native_id) DO UPDATE SET saved_file_seen_ms=excluded.saved_file_seen_ms,
+            evidence=CASE WHEN sessions.evidence='name_match' THEN 'saved_file' ELSE sessions.evidence END
         WHERE sessions.owner=excluded.owner AND sessions.saved_file_seen_ms IS NULL",
         )?
         .execute(params![id.to_string(), owner, now()])?;
@@ -378,6 +379,10 @@ pub struct Proof {
     status: Owner,
 }
 impl Proof {
+    pub(crate) fn unmapped_and_missing(&self) -> bool {
+        self.past.is_none() && self.status == Owner::Missing
+    }
+
     /// Revalidate the probe's SQL inputs and record evidence inside the admission transaction.
     pub fn resolve(&self, db: &Connection) -> Result<Owner> {
         if !matches!(self.status, Owner::Unique(_) | Owner::Missing) {

@@ -288,7 +288,7 @@ impl Store {
                 ));
             }
             tx.execute_batch(include_str!("schema.sql"))?;
-        } else if !(1..=21).contains(&v)
+        } else if !(1..=22).contains(&v)
             || !tx
                 .prepare("SELECT 1 FROM pragma_table_info('configs') WHERE name='proxy_url'")?
                 .exists([])?
@@ -392,6 +392,9 @@ impl Store {
                     CHECK(hide_names_in_dashboard IN (0,1));
                  PRAGMA user_version=21;",
             )?;
+        }
+        if v < 22 {
+            tx.execute_batch(include_str!("name_match_sessions.sql"))?;
         }
         // Older databases know only the device and inode. Pin creation time once,
         // including when an original home was offline during the upgrade.

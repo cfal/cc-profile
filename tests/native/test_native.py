@@ -58,6 +58,24 @@ class Native(unittest.TestCase):
         self.assertIn(uid,resumed.stdout,resumed.stderr)
         self.assertNotEqual(self.s.cli("claude","--resume",str(uuid.uuid4())).returncode,0)
 
+    def test_claude_resumes_a_copy_made_before_its_first_message(self):
+        self.s.api("PUT", "settings", {"routing_mode": "round_robin"})
+        first, second = [self.s.account("claude", name) for name in ("first", "second")]
+        self.s.cli("claude", "Offline test")
+        source = self.s.api("GET", "sessions?tool=claude")[1]["items"][0]["native_id"]
+        original = next(Path(first["home"]).glob("projects/*/" + source + ".jsonl"))
+        child = str(uuid.uuid4())
+        copy = original.with_name(child + ".jsonl")
+        copy.write_bytes(original.read_bytes().replace(source.encode(), child.encode()))
+        for args in (["--resume", child], ["--resume=" + child]):
+            result = self.s.cli("claude", "-p", "--output-format", "json", *args, "Continue")
+            self.assertEqual(json.loads(result.stdout)["session_id"], child, result.stderr)
+            row = self.s.api("GET", "startups?tool=claude")[1]["items"][0]
+            self.assertEqual((row["config_id"], row["reason"]), (first["id"], "sticky"))
+        self.s.cli("claude", "Next chat")
+        row = self.s.api("GET", "startups?tool=claude")[1]["items"][0]
+        self.assertEqual(row["config_id"], second["id"])
+
     def rejecting_endpoint(self, models=None, posts=None):
         # A closed port triggers Codex's offline reconnect loop. A terminal HTTP
         # rejection lets the real CLI finish without sending any model traffic upstream.

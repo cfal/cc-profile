@@ -48,7 +48,9 @@ impl Source {
                 .execute(params![tool, id, owner, listed, cwd, now()])?;
             }
             Some((_, e))
-                if publish && (e == "saved_file" || matches!(self, Self::Codex) && e == listed) =>
+                if publish
+                    && (e == "saved_file"
+                        || matches!(self, Self::Codex) && (e == listed || e == "name_match")) =>
             {
                 db.prepare_cached(
                     "UPDATE sessions SET evidence=?1,workspace=?2 WHERE tool=?3 AND native_id=?4

@@ -87,7 +87,7 @@ fn v18_preserves_all_session_evidence_and_allows_only_codex_threads_to_be_codex_
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        21
+        22
     );
     let add = "INSERT INTO sessions(tool,native_id,owner,evidence,workspace,bound_ms) VALUES(?,'new',?,'codex_listed','/list',12)";
     for (tool, owner) in [("agy", 3), ("claude", 1), ("codex", 3)] {
@@ -95,6 +95,12 @@ fn v18_preserves_all_session_evidence_and_allows_only_codex_threads_to_be_codex_
     }
     db.execute(add, rusqlite::params!["codex", 2]).unwrap();
     assert_eq!(db.last_insert_rowid(), 99);
+    let matched = "INSERT INTO sessions(tool,native_id,owner,evidence,workspace,bound_ms)
+                   VALUES(?,'external',?,'name_match','/workspace',13)";
+    assert!(db.execute(matched, rusqlite::params!["agy", 3]).is_err());
+    for (tool, owner) in [("claude", 1), ("codex", 2)] {
+        db.execute(matched, rusqlite::params![tool, owner]).unwrap();
+    }
     assert!(db.execute("UPDATE sessions SET owner=owner", []).is_err());
     assert!(
         !db.prepare("PRAGMA foreign_key_check")

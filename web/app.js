@@ -527,6 +527,7 @@ function resumeCommands(row) {
   return buttons;
 }
 function evidenceLabel(evidence) {
+  if (evidence === "name_match") return "UUID match";
   if (evidence === "acp_listed") return "Listed by ACP";
   if (evidence === "codex_listed") return "Listed by Codex";
   return simple(evidence);

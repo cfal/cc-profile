@@ -10,6 +10,7 @@ pub mod rollout;
 pub mod routing;
 pub mod rpc;
 mod saved_files;
+mod session_search;
 pub mod socket;
 pub mod store;
 pub mod types;

@@ -48,7 +48,8 @@ assert ("--fork-session" in args) == bool(session and source)
 sessions = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"]) / "sessions"
 sessions.mkdir(exist_ok=True)
 if source:
-    assert (sessions / source).is_file(), "source resumed in the wrong account"
+    copied = sessions.parent.glob("projects/*/" + source + ".jsonl")
+    assert (sessions / source).is_file() or any(copied), "source resumed in the wrong account"
 if message and message != "22222222-2222-4222-8222-222222222222":
     print('{"type":"error"}')
     print("unknown checkpoint", file=sys.stderr)
@@ -99,6 +100,24 @@ class ClaudeFork(unittest.TestCase):
         self.assertEqual(self.calls(), before)
         row = self.s.api("GET", "startups?tool=claude")[1]["items"][0]
         self.assertEqual(row["reason"], reason, result.stderr)
+
+    def test_copied_transcripts_route_both_resume_forms_and_fork_without_rotating(self):
+        project = Path(self.first["home"]) / "projects" / "workspace"
+        project.mkdir(parents=True)
+        debug = Path(self.second["home"]) / "debug"
+        debug.mkdir()
+        for uid in (MESSAGE, OTHER):
+            (debug / (uid + ".txt")).write_text("failed resume")
+            (project / (uid + ".jsonl")).write_text(json.dumps({"sessionId": uid}))
+        self.launch(self.first, ["--resume=" + MESSAGE])
+        self.launch(self.first, ["--resume", MESSAGE])
+        self.launch(self.first, fork(source=OTHER))
+        self.launch(self.first, ["--resume", CHILD])
+        rows = self.s.api("GET", "sessions?tool=claude")[1]["items"]
+        self.assertEqual({r["native_id"]: r["evidence"] for r in rows},
+                         {SOURCE: "assigned", MESSAGE: "name_match", OTHER: "name_match", CHILD: "assigned"})
+        self.assertEqual({r["config_id"] for r in rows}, {self.first["id"]})
+        self.launch(self.second, ["--session-id", "55555555-5555-4555-8555-555555555555", *STREAM])
 
     def test_checkpoint_and_both_resumes_stay_on_source_owner_without_rotating(self):
         self.assertEqual(self.s.api("PUT", "current/claude", {"config_id": self.second["id"]})[0], 200)

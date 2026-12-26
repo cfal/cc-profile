@@ -6,6 +6,7 @@ use crate::{
         profile_login_args,
     },
     quota::{Allowance, WindowExpiry, cached_allowance},
+    session_search::{self, Outcome},
     store::{Config, Store, config, configs, routing_mode, session_binding},
     types::{Error, Result, now, tool},
 };
@@ -62,6 +63,18 @@ fn denial(code: &str, c: Option<&Config>, id: Option<&str>) -> Error {
         "unknown_session" => Error::missing(
             "unknown_session",
             "No managed mapping for this session ID. See Sessions; ccp never guesses its owner.",
+        ),
+        "session_search_unavailable" => Error::unavailable(
+            "session_search_unavailable",
+            "Cannot read a registered profile while looking for the session. Check its directory and permissions.",
+        ),
+        "session_search_changed" => Error::unavailable(
+            "session_search_changed",
+            "The registered profiles changed during session lookup. Retry the resume.",
+        ),
+        "session_search_limit" => Error::unavailable(
+            "session_search_limit",
+            "Session lookup exceeded its time or depth limit. No profile was selected.",
         ),
         "conversation_missing" => Error::missing(
             "conversation_missing",
@@ -226,13 +239,60 @@ fn routing_rank(
     }
 }
 
+#[derive(Default)]
+struct Lookup {
+    rollout: Option<crate::rollout::Proof>,
+    names: Option<session_search::Proof>,
+}
+
+// Do filesystem traversal without holding the database mutex. The transaction
+// rechecks both the session binding and the profiles before using any match.
+fn lookup(store: &Store, build: &Build, req: &Request, i: &Invocation) -> Result<Lookup> {
+    let mut lookup = Lookup::default();
+    let source = match &i.intent {
+        Intent::Resume(id) | Intent::ClaudeStreamFork { source: id, .. } => id,
+        _ => return Ok(lookup),
+    };
+    if !matches!(req.tool.as_str(), "claude" | "codex")
+        || !req.override_names.is_empty()
+        || validate_binary(build, req.binary.as_deref()).is_err()
+    {
+        return Ok(lookup);
+    }
+    let id = Uuid::parse_str(source).map_err(|_| exact_id_required())?;
+    if req.tool == "codex" {
+        let proof = crate::rollout::probe(store, id)?;
+        let missing = proof.unmapped_and_missing();
+        lookup.rollout = Some(proof);
+        if !missing {
+            return Ok(lookup);
+        }
+    }
+    let registry = {
+        let db = store.db()?;
+        if session_binding(&db, &req.tool, source)?.is_some()
+            || Prior::find(&db, &req.request_id)?.is_some()
+            || matches!(&i.intent, Intent::ClaudeStreamFork { child, .. } if claude_bound(&db, child)?)
+        {
+            return Ok(lookup);
+        }
+        session_search::Registry::read(&db, &req.tool)?
+    };
+    lookup.names = Some(registry.search(id));
+    // A large walk can outlast the rollout proof or race a new native file.
+    if req.tool == "codex" {
+        lookup.rollout = Some(crate::rollout::probe(store, id)?);
+    }
+    Ok(lookup)
+}
+
 fn choose(
     db: &Connection,
     build: &Build,
     req: &Request,
     i: &Invocation,
     mode: RoutingMode,
-    rollout: Option<&crate::rollout::Proof>,
+    lookup: &Lookup,
 ) -> Result<Selection> {
     let reject = |code| Selection::Refuse(None, denial(code, None, i.intent.id()));
     if !req.override_names.is_empty() {
@@ -341,7 +401,7 @@ fn choose(
                 found
             } else if req.tool == "codex" {
                 use crate::rollout::Owner;
-                let Some(proof) = rollout else {
+                let Some(proof) = &lookup.rollout else {
                     return Ok(reject("rollout_pending"));
                 };
                 match proof.resolve(db)? {
@@ -378,8 +438,18 @@ fn choose(
             } else {
                 owner
             };
-            let Some(owner) = owner else {
-                return Ok(reject("unknown_session"));
+            // A binding created during the walk or a positive native rollout
+            // check wins. Never recover from a conflict or a failed probe here.
+            let (owner, discovered) = match (owner, &lookup.names) {
+                (Some(owner), _) => (owner, false),
+                (None, Some(proof)) => match proof.resolve(db, &req.tool)? {
+                    Outcome::Found(owner) => (owner, true),
+                    Outcome::Missing => return Ok(reject("unknown_session")),
+                    Outcome::Unavailable => return Ok(reject("session_search_unavailable")),
+                    Outcome::Changed => return Ok(reject("session_search_changed")),
+                    Outcome::Limit => return Ok(reject("session_search_limit")),
+                },
+                (None, None) => return Ok(reject("unknown_session")),
             };
             let c = config(db, owner)?;
             let problem = if !c.enabled {
@@ -392,6 +462,15 @@ fn choose(
             if let Some(code) = problem {
                 let error = denial(code, Some(&c), Some(uid));
                 return Ok(Selection::Refuse(Some(c), error));
+            }
+            if discovered {
+                // Record the source even for a fork. The child reservation
+                // and launch audit share this transaction.
+                db.execute(
+                    "INSERT INTO sessions(tool,native_id,owner,evidence,workspace,bound_ms)
+                     VALUES(?,?,?,'name_match',?,?)",
+                    params![req.tool, uid, c.id, i.workspace.to_string_lossy(), now()],
+                )?;
             }
             Ok(Selection::Allow(c, "sticky"))
         }
@@ -462,7 +541,7 @@ impl Prior {
         req: &Request,
         fingerprint: &[u8],
         parsed: Result<&Invocation>,
-        rollout: Option<&crate::rollout::Proof>,
+        lookup: &Lookup,
     ) -> Result<Plan> {
         if self.digest != fingerprint {
             return Err(Error::conflict(
@@ -495,7 +574,7 @@ impl Prior {
             || self.workspace != i.workspace
             || ((i.agy_conversation().is_some()
                 || req.tool == "codex" && matches!(i.intent, Intent::Resume(_)))
-                && !matches!(choose(db, build, req, i, RoutingMode::RoundRobin, rollout)?,
+                && !matches!(choose(db, build, req, i, RoutingMode::RoundRobin, lookup)?,
                     Selection::Allow(owner, _) if Some(owner.id) == self.config))
         {
             return Err(Error::conflict(
@@ -547,16 +626,12 @@ pub fn should_refresh_quota(store: &Store, build: &Build, req: &Request) -> Resu
 pub fn codex_owner(store: &Store, build: &Build, req: &Request) -> Result<i64> {
     check_req(req)?;
     let i = classify(&req.tool, &req.argv, &req.cwd)?;
-    let Intent::Resume(id) = &i.intent else {
-        return Err(Error::denied());
-    };
-    if !req.managed_codex_stdio() {
+    if !matches!(i.intent, Intent::Resume(_)) || !req.managed_codex_stdio() {
         return Err(Error::denied());
     }
-    let uuid = Uuid::parse_str(id).map_err(|_| Error::denied())?;
-    let proof = crate::rollout::probe(store, uuid)?;
+    let lookup = lookup(store, build, req, &i)?;
     store.write(
-        |db| match choose(db, build, req, &i, RoutingMode::RoundRobin, Some(&proof))? {
+        |db| match choose(db, build, req, &i, RoutingMode::RoundRobin, &lookup)? {
             Selection::Allow(c, _) => Ok(c.id),
             Selection::Refuse(_, e) => Err(e),
         },
@@ -629,21 +704,13 @@ pub fn launch(store: &Store, build: &Build, req: &Request) -> Result<Plan> {
     } else {
         crate::invocation::classify_for_log(&req.tool, &req.argv, &req.cwd)
     };
-    // A slow profile filesystem must not hold the router's write transaction.
-    let rollout = if req.tool == "codex"
-        && req.override_names.is_empty()
-        && let Ok(i) = &parsed
-        && let Intent::Resume(id) = &i.intent
-        && validate_binary(build, req.binary.as_deref()).is_ok()
-    {
-        let id = Uuid::parse_str(id).map_err(|_| denial("exact_id_required", None, None))?;
-        Some(crate::rollout::probe(store, id)?)
-    } else {
-        None
+    let lookup = match &parsed {
+        Ok(i) => lookup(store, build, req, i)?,
+        Err(_) => Lookup::default(),
     };
     store.write(|db| {
         if let Some(prior) = Prior::find(db, &req.request_id)? {
-            return Ok(prior.replay(db, build, req, &fingerprint, parsed.as_ref().map_err(Clone::clone), rollout.as_ref()));
+            return Ok(prior.replay(db, build, req, &fingerprint, parsed.as_ref().map_err(Clone::clone), &lookup));
         }
         let invocation = parsed.as_ref().ok();
         let workspace = invocation.map(|i| &i.workspace).unwrap_or(&req.cwd).to_string_lossy();
@@ -661,7 +728,7 @@ pub fn launch(store: &Store, build: &Build, req: &Request) -> Result<Plan> {
             RoutingMode::RoundRobin
         };
         let selection = match &parsed {
-            Ok(i) => choose(db, build, req, i, mode, rollout.as_ref())?,
+            Ok(i) => choose(db, build, req, i, mode, &lookup)?,
             Err(e) => Selection::Refuse(None, e.clone()),
         };
         let ms = now();
@@ -833,7 +900,7 @@ pub fn observe(store: &Store, o: &Observation) -> Result<()> {
                 "observation_conflict",
                 "Thread already belongs to a different profile.",
             )),
-            Some((_, e)) if e == "saved_file" || e == "codex_listed" => {
+            Some((_, e)) if matches!(e.as_str(), "saved_file" | "name_match" | "codex_listed") => {
                 db.execute(
                     "UPDATE sessions SET evidence='observed',workspace=?,last_routed_ms=?
                             WHERE tool='codex' AND native_id=?",

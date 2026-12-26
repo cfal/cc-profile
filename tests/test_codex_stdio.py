@@ -56,6 +56,25 @@ class DeferredCodex(unittest.TestCase):
         first, = self.connection(("thread/start",{}))
         self.assertEqual(first["result"]["home"],self.a["home"])
 
+    def test_unmapped_thread_is_found_outside_rollout_directories_and_stays_bound(self):
+        uid = str(uuid.uuid4())
+        marker = Path(self.b["home"]) / ("thread-" + uid + ".bundle")
+        marker.mkdir()
+        (marker / "index").touch()
+        resumed, = self.connection(("thread/resume", {"threadId": uid}))
+        self.assertEqual(resumed["result"]["home"], self.b["home"])
+        session = "sessions?tool=codex&native_id=" + uid
+        self.assertEqual(self.s.api("GET", session)[1]["items"][0]["evidence"], "name_match")
+        marker.rename(Path(self.a["home"]) / marker.name)
+        listed = [{"id": uid, "cwd": "/fixture/work"}]
+        (Path(self.b["home"]) / "listed-fixture.json").write_text(json.dumps(listed))
+        fork, page = self.connection(("thread/fork", {"threadId": uid}), ("thread/list", {}))
+        self.assertEqual(fork["result"]["home"], self.b["home"])
+        self.assertEqual(page["result"]["data"], listed)
+        self.assertEqual(self.s.api("GET", session)[1]["items"][0]["evidence"], "codex_listed")
+        first, = self.connection(("thread/start", {}))
+        self.assertEqual(first["result"]["home"], self.a["home"])
+
     def test_cold_resume_fork_and_denials_never_select_a_different_profile(self):
         (first,), (other,) = [self.connection(("thread/start",{})) for _ in range(2)]
         ua, ub = [row["result"]["thread"]["id"] for row in (first,other)]

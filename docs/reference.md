@@ -149,11 +149,19 @@ For managed launches, `ccp` sends argv and cwd over a private Unix socket, appli
 
 - **New:** select a profile using the configured routing mode. Claude receives an unused UUID before exec. Codex and Antigravity terminal sessions are discovered from saved filenames. Explicit Codex app-server and Antigravity ACP connections also record successful native start replies.
 - **Antigravity ACP:** A plain `agy acp` connection defers selection until the first new/load/resume request. Garcon can cold-reconnect by session ID without special launcher arguments. Before binding, `session/list` can browse enabled profiles on demand without advancing rotation. See [Antigravity setup and limits](antigravity.md).
-- **Resume:** copy the command from **Sessions**, normally from the original workspace. Only exact known native IDs are supported (opaque strings for ACP, UUIDs for Claude and Codex). A disabled/missing owner is a logged refusal, never a transfer or a replacement chat. Re-enable the owner to continue. If the underlying transcript was deleted or the login changed, the native tool can still refuse.
+- **Resume:** copy the command from **Sessions** or supply an exact native ID from the original workspace. ACP uses opaque IDs. Claude and Codex can also [find an untracked UUID](#finding-an-untracked-session). A disabled or missing owner blocks the resume. Re-enable the owner to continue. If the underlying transcript was deleted or the login changed, the native tool can still refuse.
 - **Miscellaneous:** help/version flags, supported auth, doctor, features and MCP management commands use the default account. Without a default account, these commands do not launch. In Claude, `--help` shows help; the word `help` alone is a chat prompt.
 - **Unsupported:** `--last`, `claude -c`, pickers, CLI fork selectors outside the [Claude stream-JSON form](#fork-a-claude-session), remote/background modes, hook or home overrides, and unrecognized routing-sensitive argument forms. The startup log is not the provider's activity history. In-app session navigation and raw native commands bypass the launcher.
 
 Interactive Claude can dispatch a subcommand even after `--`. The router refuses ambiguous forms such as `ccp claude -- rc` and `ccp claude -- update`; to use a verb as a literal one-word prompt, use print mode, e.g. `ccp claude -p -- rc`.
+
+### Finding an untracked session
+
+For an exact Claude or Codex resume or fork source, CCP first checks the recorded owner. Codex also checks its native rollout files. A conflict, a pruned file-only rollout or an incomplete rollout check still blocks the launch. Antigravity keeps its own saved-conversation and ACP checks.
+
+If the UUID remains unknown, CCP searches up to four registered profiles for that tool in parallel. It looks for the full UUID anywhere in the name of a nonempty regular file or nonempty directory, regardless of extension or location. It skips `debug` subtrees, symbolic links, hard-linked files and nested registered profiles. It reads names and metadata only. A Codex rollout's generation UUID cannot identify its thread.
+
+**The first qualifying match wins.** This assumes that only one profile contains that UUID. A stray copy in another profile can bind the wrong account. CCP remembers the owner as **UUID match** in **Sessions** and keeps the next new chat's place in rotation. A disabled owner blocks the launch. The search stops on a read error, after three seconds, or beyond 64 directory levels. A failed search leaves the UUID unassigned.
 
 ### Fork a Claude session
 

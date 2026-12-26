@@ -722,6 +722,183 @@ fn only_recent_successful_identifiable_quota_is_trusted() {
 }
 
 #[test]
+fn unknown_claude_uuid_requires_a_credible_entry_in_the_right_profile() {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    let f = Fixture::new();
+    let exe = build();
+    let a = f.add("claude", "a");
+    let b = f.add("claude", "b");
+    let other = f.add("codex", "other");
+    let uid = Uuid::new_v4().to_string();
+    let resume = || req(&f, "claude", &["--resume", &uid], &exe);
+    fs::write(other.home.join(&uid), b"other tool").unwrap();
+    let foreign = f.root.join("outside");
+    fs::write(&foreign, b"unrelated").unwrap();
+    symlink(&other.home, a.home.join("alias")).unwrap();
+    symlink(&foreign, a.home.join(format!("link-{uid}"))).unwrap();
+    fs::hard_link(&foreign, a.home.join(format!("hard-{uid}"))).unwrap();
+    fs::create_dir_all(a.home.join("cache/debug/data")).unwrap();
+    fs::write(a.home.join(format!("cache/debug/data/{uid}")), b"log").unwrap();
+    fs::write(a.home.join(format!("{}.jsonl", &uid[..35])), b"partial").unwrap();
+    fs::write(a.home.join("notes"), &uid).unwrap();
+    fs::write(a.home.join(&uid), b"").unwrap();
+    fs::create_dir(a.home.join(format!("empty-{uid}"))).unwrap();
+    let refused = resume();
+    assert!(!should_refresh_quota(&f.store, &exe, &refused).unwrap());
+    assert_eq!(
+        launch(&f.store, &exe, &refused).unwrap_err().1,
+        "unknown_session"
+    );
+
+    let found = b.home.join(format!("copy-{}.data", uid.to_uppercase()));
+    fs::write(&found, b"x").unwrap();
+    fs::set_permissions(&found, fs::Permissions::from_mode(0o000)).unwrap();
+    // Request replay preserves the original refusal. A new request can find the copy.
+    assert_eq!(
+        launch(&f.store, &exe, &refused).unwrap_err().1,
+        "unknown_session"
+    );
+    let request = resume();
+    let plan = launch(&f.store, &exe, &request).unwrap();
+    assert_eq!(plan.config_id, b.id);
+    fs::rename(found, a.home.join(format!("now-{uid}"))).unwrap();
+    assert_eq!(launch(&f.store, &exe, &request).unwrap(), plan);
+    assert_eq!(launch(&f.store, &exe, &resume()).unwrap().config_id, b.id);
+    assert_eq!(
+        launch(&f.store, &exe, &req(&f, "claude", &[], &exe))
+            .unwrap()
+            .config_id,
+        a.id
+    );
+}
+
+#[test]
+fn concurrent_resumes_keep_the_first_match_and_skip_nested_profiles() {
+    use std::fs;
+    let f = Fixture::new();
+    let exe = build();
+    let a = f.add("claude", "outer");
+    let b = f.add("claude", "another");
+    let uid = Uuid::new_v4().to_string();
+    let nested = a.home.join("nested");
+    fs::create_dir(&nested).unwrap();
+    f.store
+        .register(&json!({"tool":"codex","label":"nested","home":nested}))
+        .unwrap();
+    fs::write(nested.join(&uid), b"x").unwrap();
+    let resume = || {
+        launch(
+            &f.store,
+            &exe,
+            &req(&f, "claude", &["--resume", &uid], &exe),
+        )
+    };
+    assert_eq!(resume().unwrap_err().1, "unknown_session");
+    for profile in [&a, &b] {
+        fs::write(profile.home.join(&uid), b"x").unwrap();
+    }
+    std::thread::scope(|scope| {
+        let other = scope.spawn(resume);
+        let winner = resume().unwrap().config_id;
+        assert!([a.id, b.id].contains(&winner));
+        assert_eq!(other.join().unwrap().unwrap().config_id, winner);
+    });
+    assert_eq!(
+        f.store.page(true, &Page::default()).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn incomplete_lookups_and_disabled_owners_never_create_a_binding() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let f = Fixture::new();
+    let exe = build();
+    let c = f.add("claude", "only");
+    let uid = Uuid::new_v4().to_string();
+    let resume = || {
+        launch(
+            &f.store,
+            &exe,
+            &req(&f, "claude", &["--resume", &uid], &exe),
+        )
+    };
+    let moved = f.root.join("moved");
+    fs::rename(&c.home, &moved).unwrap();
+    fs::create_dir(&c.home).unwrap();
+    fs::write(c.home.join(&uid), "replacement").unwrap();
+    assert_eq!(resume().unwrap_err().1, "session_search_unavailable");
+    fs::remove_dir_all(&c.home).unwrap();
+    fs::rename(moved, &c.home).unwrap();
+    if ccpd::paths::uid() != 0 {
+        let unreadable = c.home.join("private");
+        fs::create_dir(&unreadable).unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = resume();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(refused.unwrap_err().1, "session_search_unavailable");
+    }
+    let deep = c.home.join("deep");
+    fs::create_dir_all(deep.join("d/".repeat(70))).unwrap();
+    assert_eq!(resume().unwrap_err().1, "session_search_limit");
+    fs::remove_dir_all(deep).unwrap();
+    fs::write(c.home.join(&uid), b"x").unwrap();
+    f.store
+        .edit(c.id, &json!({"enabled":false,"revision":c.revision}))
+        .unwrap();
+    assert_eq!(resume().unwrap_err().1, "owner_disabled");
+    assert_eq!(
+        f.store.page(true, &Page::default()).unwrap()["items"],
+        json!([])
+    );
+}
+
+#[test]
+fn codex_native_evidence_has_priority_over_name_matches() {
+    use std::fs;
+    let f = Fixture::new();
+    let exe = build();
+    let a = f.add("codex", "a");
+    let b = f.add("codex", "b");
+    let uid = Uuid::new_v4().to_string();
+    let generation = Uuid::new_v4().to_string();
+    let archive = b.home.join("archived_sessions");
+    fs::create_dir(&archive).unwrap();
+    let file = archive.join(format!(
+        "rollout-2026-10-11T09-08-07-{uid}_{generation}.jsonl.zst"
+    ));
+    fs::write(&file, b"x").unwrap();
+    fs::write(a.home.join(&uid), b"unrelated").unwrap();
+    let resume = |id: &str| launch(&f.store, &exe, &req(&f, "codex", &["resume", id], &exe));
+    assert_eq!(resume(&generation).unwrap_err().1, "unknown_session");
+    assert_eq!(resume(&uid).unwrap().config_id, b.id);
+    fs::remove_file(&file).unwrap();
+    assert_eq!(resume(&uid).unwrap_err().1, "rollout_pruned");
+
+    let other = Uuid::new_v4().to_string();
+    fs::write(a.home.join(format!("export-{other}")), b"x").unwrap();
+    assert_eq!(resume(&other).unwrap().config_id, a.id);
+    let evidence = || f.store.page(true, &Page::default()).unwrap()["items"][0]["evidence"].clone();
+    assert_eq!(evidence(), "name_match");
+    let rollout = format!("rollout-2026-10-11T09-08-07-{other}.jsonl");
+    let conflict = archive.join(&rollout);
+    fs::write(&conflict, b"x").unwrap();
+    assert_eq!(resume(&other).unwrap_err().1, "rollout_conflict");
+    let local = a.home.join("archived_sessions");
+    fs::create_dir(&local).unwrap();
+    fs::rename(conflict, local.join(rollout)).unwrap();
+    assert_eq!(resume(&other).unwrap().config_id, a.id);
+    assert_eq!(evidence(), "saved_file");
+}
+
+#[test]
 fn codex_file_resume_is_revalidated_and_explicit_start_can_confirm_its_owner() {
     let f = Fixture::new();
     let exe = build();
