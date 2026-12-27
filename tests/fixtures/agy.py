@@ -27,6 +27,11 @@ assert os.environ["AGY_ACP_FORCE_FILE_STORAGE"] == "1"
 assert os.environ["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1"
 assert os.environ["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
 assert "AGY_CLI_VERSION_OVERRIDE" not in os.environ
+assert not any(key in os.environ for key in (
+    "ANTIGRAVITY_GEMINI_DIR", "ANTIGRAVITY_APP_DATA_DIR", "ANTIGRAVITY_CONFIG_REL_DIR"))
+if os.getenv("GOOGLE_GEMINI_BASE_URL"):
+    assert os.environ["GOOGLE_GEMINI_BASE_URL"] == "https://fixture.invalid"
+    assert os.environ["GEMINI_API_KEY"] == "fixture-only"
 obs = {"proxy": [os.getenv(k) for k in ("HTTP_PROXY","HTTPS_PROXY","http_proxy","https_proxy")],
        "runtime": str(rt), "home": os.getenv("HOME"), "xdg_config_home": os.getenv("XDG_CONFIG_HOME"),
        "cwd": os.getcwd()}

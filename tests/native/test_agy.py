@@ -1,4 +1,5 @@
 """Optional Linux AgY smoke: run only the native agent in an offline mount namespace."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -188,11 +189,9 @@ class NativeACP(unittest.TestCase):
             self.assertNotIn(malformed, p.stderr)
         self.assertEqual(saved.read_bytes(), original)
 
-    def test_initialize_and_unauthenticated_new_use_profile_login_and_caller_plugin_store(self):
-        s, c = self.service, self.profile
-        caller_config = s.root/"caller config"
-        caller_config.mkdir()
-        s.env["XDG_CONFIG_HOME"] = str(caller_config)
+    @contextmanager
+    def acp(self):
+        s = self.service
         p=subprocess.Popen([svc.LAUNCHER,"agy","acp","--stdio","--disable-telemetry"],cwd=s.root,env=s.env,
                            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         with p:
@@ -208,22 +207,44 @@ class NativeACP(unittest.TestCase):
             try:
                 # Keep stdin open until native replies (EOF can stop ACP immediately).
                 info=call(1,"initialize",{"protocolVersion":1,"clientCapabilities":{}})["result"]
-                self.assertEqual(info["agentInfo"]["version"],s.api("GET","accounts?tool=agy")[1]["version"])
-                self.assertTrue(info["agentCapabilities"]["loadSession"])
-                self.assertEqual(info["authMethods"],[])
-                self.assertIn("list",info["agentCapabilities"]["sessionCapabilities"])
                 p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}\n')
                 p.stdin.flush()
-                self.assertEqual(s.api("GET","startups?tool=agy")[1]["items"],[])
-                self.assertFalse((Path(c["home"])/".gemini/antigravity-cli/log").exists())
-                self.assertIn("no saved login",call("browse","session/list",{})["error"]["message"])
-                self.assertFalse((Path(c["home"])/".gemini/antigravity-cli/log").exists())
-                self.assertEqual(s.api("GET","startups?tool=agy")[1]["items"],[])
-                self.assertEqual(call(2,"session/new",{"cwd":str(s.root),"mcpServers":[]})["error"]["code"],-32000)
+                yield info, call
                 p.stdin.close()
                 self.assertEqual(p.wait(timeout=6),0)
             finally:
                 if p.poll() is None: p.terminate();p.wait(timeout=5)
+
+    def test_custom_endpoint_keeps_native_authentication_and_default_storage(self):
+        s, c = self.service, self.profile
+        self.assertEqual(s.api("PUT", "current/agy", {"config_id":c["id"]})[0], 200)
+        s.env.update(GEMINI_API_KEY="fixture-only", GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:1",
+                     ANTIGRAVITY_GEMINI_DIR=str(s.root / "ignored"))
+        with self.acp() as (info, call):
+            self.assertIn("gemini-api-key", [method["id"] for method in info["authMethods"]])
+            self.assertIn("result", call(2, "authenticate", {"methodId":"gemini-api-key"}))
+            created = call(3, "session/new", {"cwd":str(s.root), "mcpServers":[]})
+            self.assertTrue(created["result"]["sessionId"])
+        self.assert_profile_storage(c)
+        self.assertFalse((s.root/"ignored").exists())
+        self.assertEqual(s.api("GET","startups")[1]["items"],[])
+
+    def test_initialize_and_unauthenticated_new_use_profile_login_and_caller_plugin_store(self):
+        s, c = self.service, self.profile
+        caller_config = s.root/"caller config"
+        caller_config.mkdir()
+        s.env["XDG_CONFIG_HOME"] = str(caller_config)
+        with self.acp() as (info, call):
+            self.assertEqual(info["agentInfo"]["version"],s.api("GET","accounts?tool=agy")[1]["version"])
+            self.assertTrue(info["agentCapabilities"]["loadSession"])
+            self.assertEqual(info["authMethods"],[])
+            self.assertIn("list",info["agentCapabilities"]["sessionCapabilities"])
+            self.assertEqual(s.api("GET","startups?tool=agy")[1]["items"],[])
+            self.assertFalse((Path(c["home"])/".gemini/antigravity-cli/log").exists())
+            self.assertIn("no saved login",call("browse","session/list",{})["error"]["message"])
+            self.assertFalse((Path(c["home"])/".gemini/antigravity-cli/log").exists())
+            self.assertEqual(s.api("GET","startups?tool=agy")[1]["items"],[])
+            self.assertEqual(call(2,"session/new",{"cwd":str(s.root),"mcpServers":[]})["error"]["code"],-32000)
         root=Path(c["home"])/".gemini/antigravity-cli"
         self.assertTrue((root/"conversations").is_dir())
         logs = "\n".join(log.read_text() for log in (root/"log").glob("*.log"))

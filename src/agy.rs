@@ -61,9 +61,6 @@ pub const OVERRIDES: &[&str] = &[
     "GOOGLE_GENAI_USE_VERTEXAI",
     "CLOUDSDK_CONFIG",
     "ANTIGRAVITY_CREDENTIAL_SCOPE",
-    "ANTIGRAVITY_GEMINI_DIR",
-    "ANTIGRAVITY_APP_DATA_DIR",
-    "ANTIGRAVITY_CONFIG_REL_DIR",
 ];
 
 pub fn usage_args(json: bool) -> Vec<String> {
@@ -177,6 +174,70 @@ pub fn login_stamp(home: &Path) -> Result<Option<LoginStamp>> {
     }
 }
 
+// Find the end of native options without mistaking an operand for a flag.
+// Custom endpoints allow native options outside the managed chat grammar.
+fn storage_option_boundary(args: &[String]) -> Result<usize> {
+    let mut it = args.iter().map(String::as_str);
+    while let Some(arg) = it.next() {
+        if arg == "--" {
+            return Ok(args.len() - it.len() - 1);
+        }
+        if !arg.starts_with('-') {
+            continue;
+        }
+        let (key, inline) = arg.split_once('=').map_or((arg, false), |(k, _)| (k, true));
+        match key.trim_start_matches('-') {
+            "gemini-dir" | "gemini_dir" | "app-data-dir" | "app_data_dir" | "cli_dir_name" => {
+                return Err(Error::bad(
+                    "storage_override",
+                    "Remove the AgY storage options. CCP supplies the profile directory.",
+                ));
+            }
+            "add-dir"
+            | "agent"
+            | "model"
+            | "mode"
+            | "effort"
+            | "settings"
+            | "json-schema"
+            | "log-file"
+            | "input-format"
+            | "output-format"
+            | "print-timeout"
+            | "conversation"
+            | "resume"
+            | "r"
+            | "i"
+            | "prompt-interactive"
+            | "project"
+            | "hub-port"
+            | "cli_log_file"
+            | "cloud_code_endpoint"
+            | "ide-mcp-port"
+            | "ide_mcp_port"
+            | "override_user_agent_name"
+                if !inline =>
+            {
+                it.next();
+            }
+            _ => {}
+        }
+    }
+    Ok(args.len())
+}
+
+#[test]
+fn storage_options_are_checked_only_in_option_positions() {
+    let boundary = |args: &[&str]| {
+        storage_option_boundary(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    };
+    assert!(boundary(&["acp", "--gemini-dir", "/wrong"]).is_err());
+    assert!(boundary(&["-app_data_dir=other"]).is_err());
+    assert_eq!(boundary(&["acp", "--agent", "--", "--"]).unwrap(), 3);
+    assert_eq!(boundary(&["-i", "--gemini_dir=prompt"]).unwrap(), 2);
+    assert_eq!(boundary(&["-p", "--", "--app-data-dir"]).unwrap(), 1);
+}
+
 /// Each native child needs a bus-less runtime, not just a distinct Gemini root.
 pub struct Runtime(PathBuf);
 impl Runtime {
@@ -205,6 +266,9 @@ impl Runtime {
             "XDG_STATE_HOME",
             "XDG_CACHE_HOME",
             "AGY_CLI_VERSION_OVERRIDE",
+            "ANTIGRAVITY_GEMINI_DIR",
+            "ANTIGRAVITY_APP_DATA_DIR",
+            "ANTIGRAVITY_CONFIG_REL_DIR",
             "CCP_LAUNCH_ID",
             "CCP_OBSERVE_TICKET",
         ] {
@@ -220,13 +284,16 @@ impl Runtime {
             .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
             .env("AGY_ACP_FORCE_FILE_STORAGE", "1")
             .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+        let end = storage_option_boundary(args)?;
         let gemini = profile.join(".gemini");
         if args.first().is_some_and(|s| s == "acp") {
-            cmd.args(args)
+            // Keep the appended storage options on the option side of a native delimiter.
+            cmd.args(&args[..end])
                 .arg("--gemini-dir")
                 .arg(gemini)
                 .arg("--app-data-dir")
-                .arg(APP_DIR);
+                .arg(APP_DIR)
+                .args(&args[end..]);
         } else {
             // AgY 1.6.4 accepts these undocumented global flags only with
             // underscores. They must precede subcommands such as models.

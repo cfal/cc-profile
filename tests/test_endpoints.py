@@ -1,6 +1,7 @@
 """Garcon-style endpoint launches through CCP with disposable native homes."""
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -30,11 +31,12 @@ if os.getenv("ANTHROPIC_AUTH_TOKEN"):
 if any(arg.startswith("model_providers=") for arg in sys.argv):
     assert os.environ["GARCON_CODEX_PROVIDER_API_KEY_X"] == "fixture-only"
     assert os.environ["GARCON_CODEX_PROVIDER_HEADER_0_X"] == "fixture-header"
+if os.getenv("CODEX_API_KEY"):
     assert os.environ["OPENAI_BASE_URL"] == "https://fixture.invalid/v1"
     assert os.environ["CODEX_API_KEY"] == "fixture-only"
     assert os.environ["OPENAI_API_KEY"] == "fixture-only"
     if os.getenv("FIXTURE_FAIL"):
-        assert home == pathlib.Path(os.environ["HOME"]) / "caller"
+        assert home == pathlib.Path(os.environ["HOME"]) / "second"
         sys.exit(37)
 for arg in sys.argv[1:]:
     if arg.startswith("--session-id="):
@@ -67,6 +69,7 @@ class Endpoints(unittest.TestCase):
         for tool in ("claude", "codex"):
             (s.root / "bin" / tool).write_text("#!" + sys.executable + "\n" + NATIVE)
             (s.root / tool).symlink_to(svc.LAUNCHER)
+        (s.root / "agy").symlink_to(svc.LAUNCHER)
         self.env = dict(s.env, PATH=str(s.root) + os.pathsep + s.env["PATH"],
                         CLAUDE_CONFIG_DIR=str(self.caller), CODEX_HOME=str(self.caller),
                         HTTP_PROXY="http://caller.invalid:8080", HTTPS_PROXY="http://caller.invalid",
@@ -85,25 +88,34 @@ class Endpoints(unittest.TestCase):
         p = subprocess.run([tool, *args], cwd=self.s.root, env=self.env | env,
                            input="fixture input", capture_output=True, text=True, timeout=8)
         self.assertEqual(p.returncode, code, p.stderr)
+        self.assertNotIn("fixture.invalid", p.stderr)
         self.assertNotIn("fixture-only", p.stderr)
         if code == 0:
-            self.assertEqual(json.loads(p.stdout), [args, str(home or self.caller), self.env["HTTPS_PROXY"], "fixture input"])
+            self.assertEqual(json.loads(p.stdout), [args, str(home), self.env["HTTPS_PROXY"], "fixture input"])
+        return p
 
-    def test_claude_external_sessions_stay_outside_rotation_and_ownership(self):
+    def default(self, tool, account):
+        self.assertEqual(self.s.api("PUT", "current/" + tool, {"config_id": account["id"]})[0], 200)
+
+    def test_claude_external_sessions_use_default_without_rotating_or_resolving_ownership(self):
         s = self.s
         self.assertEqual(s.api("PUT", "settings", {"routing_mode":"round_robin"})[0], 200)
         first, second = [s.account("claude", name) for name in ("first", "second")]
+        self.default("claude", first)
         managed, external = str(uuid.uuid4()), str(uuid.uuid4())
         start = lambda uid: [*STREAM, "--session-id=" + uid, "-p", ""]
         resume = lambda uid: [*STREAM, "--resume=" + uid, "-p", ""]
         self.invoke("claude", start(managed), {}, first["home"])
-        self.invoke("claude", start(external), self.claude)
-        self.invoke("claude", resume(external), self.claude)
+        self.default("claude", second)
+        self.invoke("claude", start(external), self.claude, second["home"])
+        self.invoke("claude", resume(external), self.claude, second["home"])
         child = str(uuid.uuid4())
         self.invoke("claude", [*STREAM, "--resume=" + external, "--fork-session",
-                               "--session-id=" + child, "-p", ""], self.claude)
-        self.invoke("claude", resume(child), self.claude)
+                               "--session-id=" + child, "-p", ""], self.claude, second["home"])
+        self.invoke("claude", resume(child), self.claude, second["home"])
         self.invoke("claude", resume(managed), self.claude, code=31)
+        self.default("claude", first)
+        self.invoke("claude", resume(external), self.claude, code=31)
         self.invoke("claude", resume(managed), {}, first["home"])
         self.invoke("claude", start(str(uuid.uuid4())), {}, second["home"])
         rows = s.api("GET", "startups?tool=claude")[1]["items"]
@@ -117,8 +129,11 @@ class Endpoints(unittest.TestCase):
         s = self.s
         self.assertEqual(s.api("PUT", "settings", {"routing_mode": "round_robin"})[0], 200)
         first, second = [s.account("codex", name) for name in ("first", "second")]
+        self.default("codex", second)
         query = ["exec", "--ephemeral", *PROVIDER, "-"]
-        self.invoke("codex", query, self.codex)
+        self.invoke("codex", query, self.codex, second["home"])
+        self.invoke("codex", ["resume", "--last", *PROVIDER], self.provider_env, second["home"])
+        self.invoke("codex", ["exec", *PROVIDER, "-"], self.provider_env, second["home"])
         self.invoke("codex", query, dict(self.codex, FIXTURE_FAIL="1"), code=37)
         self.assertEqual(s.api("GET", "startups")[1]["items"], [])
         self.assertEqual(s.api("GET", "sessions")[1]["items"], [])
@@ -141,7 +156,7 @@ class Endpoints(unittest.TestCase):
             return reply["thread"]["id"]
 
         managed = start([], {}, first["home"])
-        external = start(PROVIDER, self.provider_env, self.caller)
+        external = start(PROVIDER, self.provider_env, second["home"])
         other = start([], {}, second["home"])
         rows = s.api("GET", "startups")[1]["items"]
         self.assertEqual([r["config_id"] for r in reversed(rows)], [first["id"], second["id"]])
@@ -150,30 +165,70 @@ class Endpoints(unittest.TestCase):
                               [(managed, first["id"]), (other, second["id"])])
         self.assertNotIn(external, [r["native_id"] for r in sessions])
 
-    def test_endpoints_run_without_router_and_keep_native_arguments(self):
-        offline = dict(CC_PROFILE_RUNTIME_PATH=str(self.s.root / "absent"),
-                       CCP_DIRECT_EXEC_PID=str(os.getpid()))
-        self.invoke("claude", ["-p", "hello"], offline | {"ANTHROPIC_BASE_URL":"http://localhost:8080"})
-        self.invoke("claude", ["--print", "--no-session-persistence", "-p", "hello"], offline | self.claude)
-        codex = offline | self.codex
+    def test_custom_launch_requires_a_live_router_and_valid_default(self):
+        for tool, env in [("claude", self.claude), ("codex", self.codex),
+                          ("agy", {"GOOGLE_GEMINI_BASE_URL": "https://fixture.invalid"})]:
+            marker = self.s.root / "started"
+            denied = self.invoke(tool, ["--help"], dict(env, FIXTURE_STARTED=str(marker)), code=1)
+            self.assertIn("default account", denied.stderr.lower())
+            self.assertFalse(marker.exists())
+        a = self.s.account("claude", "first")
+        self.default("claude", a)
+        offline = dict(self.claude, CC_PROFILE_RUNTIME_PATH=str(self.s.root / "absent"))
+        self.invoke("claude", ["--help"], offline, code=1)
+        home = Path(a["home"])
+        home.rename(self.s.root / "moved")
+        home.mkdir()
+        self.assertIn("replaced", self.invoke("claude", [], self.claude, code=1).stderr)
+        self.assertEqual(self.s.api("GET", "startups")[1]["items"], [])
+
+    def test_native_arguments_and_caller_proxies_survive_default_selection(self):
+        for tool, env in [("claude", self.claude), ("codex", {"OPENAI_BASE_URL":"https://fixture.invalid/v1"})]:
+            account = self.s.account(tool, tool + "-default")
+            self.assertEqual(self.s.api("PATCH", "accounts/" + str(account["id"]),
+                {"revision":account["revision"], "proxy_mode":"direct"})[0], 200)
+            self.default(tool, account)
+            for argv in (["--version-with-extra-flags", "--", "a b", ""], ["update"],
+                         ["--help"], ["resume", "--last"], ["-p", "hello"]):
+                self.invoke(tool, argv, env, account["home"])
+        self.invoke("claude", ["upgrade"], self.claude, self.s.root / "claude-default")
         server = ["app-server", "--listen", "stdio://"]
         flags = ["--config", "features.goals=false", "--config", "features.wake_on_agent_messages=false",
                  "--config", "features.default_mode_request_user_input=true"]
-        self.invoke("codex", [*server, *PROVIDER, *flags, *CATALOG], codex)
+        self.invoke("codex", [*server, *PROVIDER, *flags, *CATALOG], self.codex, account["home"])
         self.invoke("codex", ["exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
                               "--cd", str(self.s.root), "--output-last-message", str(self.s.root / "message"),
                               "--model", "model-x", *CATALOG, *PROVIDER, "--config", 'approval_policy="never"',
-                              "--config", 'service_tier="default"', "-"], codex)
-        self.invoke("codex", [*server, *flags, *CATALOG], dict(offline, OPENAI_BASE_URL="https://fixture.invalid/v1"), code=1)
+                              "--config", 'service_tier="default"', "-"], self.codex, account["home"])
+        self.assertEqual(self.s.api("GET", "startups")[1]["items"], [])
+        self.assertEqual(list(self.caller.iterdir()), [])
 
-    def test_claude_updates_cannot_use_unmanaged_endpoint_dispatch(self):
-        started = self.s.root / "native-started"
-        env = dict(self.claude, FIXTURE_STARTED=str(started))
-        for verb in ("update", "upgrade"):
-            self.invoke("claude", [verb], env, code=1)
-        self.assertFalse(started.exists())
-        rows = self.s.api("GET", "startups")[1]["items"]
-        self.assertEqual([r["reason"] for r in rows], ["identity_override"] * 2)
+    def test_claude_checks_only_the_default_settings_and_never_prints_urls(self):
+        other = self.s.account("claude", "other")
+        account = self.s.account("claude", "chosen")
+        self.default("claude", account)
+        home = Path(account["home"])
+        settings = home / "settings.json"
+        conflict = {"env":{"ANTHROPIC_BASE_URL":"https://secret.invalid"}}
+        for wrong in (Path(other["home"]), self.caller):
+            (wrong / "settings.json").write_text(json.dumps(conflict))
+        for data in ({}, {"env":{"OTHER":"x"}}, {"env":{"ANTHROPIC_BASE_URL":"https://fixture.invalid"}}):
+            settings.write_text(json.dumps(data))
+            self.invoke("claude", ["--continue"], self.claude, home)
+        marker = self.s.root / "started"
+        for raw in (json.dumps(conflict), '{"env":{"ANTHROPIC_BASE_URL":null}}', '{broken'):
+            settings.write_text(raw)
+            p = self.invoke("claude", ["--continue"], dict(self.claude, FIXTURE_STARTED=str(marker)), code=1)
+            self.assertIn("settings.json", p.stderr)
+            self.assertIn("ANTHROPIC_BASE_URL", p.stderr)
+            self.assertNotIn("secret.invalid", p.stderr)
+            self.assertFalse(marker.exists())
+        settings.unlink()
+        os.mkfifo(settings)
+        denied = self.invoke("claude", ["--help"], dict(self.claude, FIXTURE_STARTED=str(marker)), code=1)
+        self.assertIn("settings.json", denied.stderr)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.s.api("GET", "startups")[1]["items"], [])
 
     def test_direct_dispatch_stops_at_second_launcher(self):
         root = self.s.root
@@ -181,28 +236,30 @@ class Endpoints(unittest.TestCase):
         aliases.mkdir()
         copy = shutil.copy2(svc.LAUNCHER, aliases / "ccp")
         started = root / "native-started"
-        offline = dict(self.env, PATH=os.pathsep.join([str(root), str(aliases), self.s.env["PATH"]]),
-                       CC_PROFILE_RUNTIME_PATH=str(root / "absent"), FIXTURE_STARTED=str(started))
+        env_alias = dict(self.env, PATH=os.pathsep.join([str(root), str(aliases), self.s.env["PATH"]]),
+                         FIXTURE_STARTED=str(started))
         for tool, args, env in [
             ("claude", ["-p", "hello"], self.claude),
             ("codex", ["app-server", "--listen", "stdio://", *PROVIDER], self.codex),
         ]:
             with self.subTest(tool=tool):
+                self.default(tool, self.s.account(tool, tool + "-account"))
                 (aliases / tool).symlink_to(copy)
-                p = subprocess.run([tool, *args], cwd=root, env=offline | env, input="",
+                p = subprocess.run([tool, *args], cwd=root, env=env_alias | env, input="",
                                    capture_output=True, text=True, timeout=2)
                 self.assertNotEqual(p.returncode, 0)
-                self.assertIn("launcher", p.stderr.lower())
+                self.assertIn("executable", p.stderr.lower())
                 self.assertFalse(started.exists())
 
     def test_codex_storage_override_blocks_valid_custom_provider(self):
         started = self.s.root / "native-started"
+        self.default("codex", self.s.account("codex", "chosen"))
         env = dict(self.codex, CODEX_SQLITE_HOME=str(self.s.root / "other"),
                    FIXTURE_STARTED=str(started))
         self.invoke("codex", ["app-server", "--listen", "stdio://", *PROVIDER], env, code=1)
         self.assertFalse(started.exists())
         rows = self.s.api("GET", "startups?tool=codex")[1]["items"]
-        self.assertEqual([r["reason"] for r in rows], ["unsupported_invocation"])
+        self.assertEqual(rows, [])
 
     def test_unrelated_overrides_and_profile_login_remain_managed(self):
         account = self.s.account("claude", "login")
@@ -211,7 +268,7 @@ class Endpoints(unittest.TestCase):
             ("claude", dict(ANTHROPIC_BASE_URL="invalid")),
             ("claude", dict(self.claude, CLAUDE_CODE_OAUTH_TOKEN="fixture-only")),
             ("codex", dict(OPENAI_API_KEY="fixture-only")),
-            ("codex", dict(OPENAI_BASE_URL="https://fixture.invalid/v1")),
+            ("codex", dict(OPENAI_BASE_URL="invalid")),
             ("codex", dict(OPENAI_BASE_URL="https://fixture.invalid", CODEX_SQLITE_HOME="/other")),
         ]:
             self.invoke(tool, [], env, code=1)
@@ -220,4 +277,4 @@ class Endpoints(unittest.TestCase):
         self.assertIn("ANTHROPIC_BASE_URL", p.stderr)
         self.assertNotIn("fixture-only", p.stderr)
         rows = self.s.api("GET", "startups")[1]["items"]
-        self.assertEqual([r["reason"] for r in rows], ["identity_override"] * 7)
+        self.assertEqual([r["reason"] for r in rows], ["identity_override"] * 3)

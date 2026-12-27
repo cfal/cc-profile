@@ -15,7 +15,8 @@ use ccpd::{
     paths,
     protocol::{
         ACP_CHECK, ACP_LAUNCH, ACP_LIST, ACP_LISTED, CODEX_BROWSE, CODEX_CHECK, CODEX_LAUNCH,
-        CODEX_LISTED, CODEX_OWNER, CodexListed, PRIVATE_REQUEST_MAX_BYTES, Plan,
+        CODEX_LISTED, CODEX_OWNER, CodexListed, ENDPOINT_HOME, EndpointRequest,
+        PRIVATE_REQUEST_MAX_BYTES, Plan,
     },
     routing::{self, Failure, Observation},
     store::{Page, Store, config, configs, panel_settings},
@@ -101,6 +102,7 @@ pub fn private(s: Shared) -> Router {
             }),
         )
         .route("/v3/launch", post(launch))
+        .route(ENDPOINT_HOME, post(endpoint_home))
         .route(ACP_LAUNCH, post(launch))
         .route(CODEX_LAUNCH, post(launch))
         .route(
@@ -126,6 +128,15 @@ pub fn private(s: Shared) -> Router {
         .layer(DefaultBodyLimit::max(PRIVATE_REQUEST_MAX_BYTES))
         .layer(middleware::from_fn(same_uid))
         .with_state(s)
+}
+async fn endpoint_home(
+    State(s): State<Shared>,
+    Json(r): Json<EndpointRequest>,
+) -> Result<Json<Plan>> {
+    let build = s.build(tool(&r.tool)?).await;
+    blocking(move || routing::endpoint_home(&s.store, &build, r))
+        .await
+        .map(Json)
 }
 async fn codex_check(State(s): State<Shared>, Json(bin): Json<PathBuf>) -> Result<Json<()>> {
     ccpd::native::validate_binary(&s.build("codex").await, Some(&bin))?;

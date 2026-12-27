@@ -1,12 +1,10 @@
 use ccpd::{
-    invocation::{
-        Intent, Invocation, classify, codex_external_endpoint, http_endpoint, native_update,
-    },
+    invocation::{Intent, Invocation, classify, native_update},
     native::{PROXIES, native_executable, profile_home_env, version_probe_reply},
     paths,
     protocol::{
-        DEFAULT_ACCOUNT_DECISION, Failure, PRIVATE_REQUEST_MAX_BYTES, Plan, Request, RoutingMode,
-        VERSION, profile_login_args,
+        DEFAULT_ACCOUNT_DECISION, ENDPOINT_DECISION, Failure, PRIVATE_REQUEST_MAX_BYTES, Plan,
+        Request, RoutingMode, VERSION, profile_login_args,
     },
     socket,
     types::{Error, Result},
@@ -30,6 +28,8 @@ mod acp;
 mod child;
 #[path = "ccp/codex.rs"]
 mod codex;
+#[path = "ccp/endpoint.rs"]
+mod endpoint;
 
 const HELP: &str = "Usage: ccp <claude|codex|agy> [native arguments...]
 
@@ -61,7 +61,8 @@ New chats follow the routing policy; exact resumes use their original config. No
 pickers or --last. Choose each provider's default account for maintenance commands in
 the ccpd web panel (default http://127.0.0.1:8743). If using CC_PROFILE_RUNTIME_PATH,
 set it for both launcher and daemon so they use the same ccpd.sock.
-Claude base URLs and explicit Codex provider definitions use the caller's native home.";
+Custom endpoints require the tool's default account and use its directory for every
+command, including resumes. The caller supplies the endpoint, credentials and proxy.";
 const CLAUDE_OVERRIDES: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
@@ -138,7 +139,9 @@ fn debug_route(plan: &Plan, home: &str) {
 fn validate<'a>(plan: &'a Plan, req: &Request) -> Result<(&'a str, Option<Invocation>)> {
     let path = validate_patch(plan, req)?;
     let mut managed = None;
-    if native_update(&plan.tool, &plan.argv) && plan.argv != req.argv {
+    if plan.decision == ENDPOINT_DECISION
+        || (native_update(&plan.tool, &plan.argv) && plan.argv != req.argv)
+    {
         return Err(invalid());
     }
     if req.login_profile.is_none()
@@ -252,25 +255,25 @@ struct NativeExec {
     vars: Strings,
 }
 impl NativeExec {
-    fn new(binary: &Path, tool: &str, argv: &[String], plan: Option<&Plan>) -> Self {
+    fn new(binary: &Path, tool: &str, argv: &[String], plan: &Plan) -> Self {
         let mut env = env::vars_os().collect::<std::collections::BTreeMap<_, _>>();
         // A shell spawned by a pre-v2 chat can still carry the old hook ticket.
         for k in ["CCP_LAUNCH_ID", "CCP_OBSERVE_TICKET"] {
             env.remove(std::ffi::OsStr::new(k));
         }
-        if let Some(p) = plan {
-            for k in &p.env_unset {
-                env.remove(std::ffi::OsStr::new(k));
-            }
-            for (k, v) in &p.env_set {
-                env.insert(k.into(), v.into());
-            }
-            env.remove(std::ffi::OsStr::new(DIRECT_EXEC_PID));
-        } else {
+        for k in &plan.env_unset {
+            env.remove(std::ffi::OsStr::new(k));
+        }
+        for (k, v) in &plan.env_set {
+            env.insert(k.into(), v.into());
+        }
+        if plan.decision == ENDPOINT_DECISION {
             env.insert(
                 DIRECT_EXEC_PID.into(),
                 std::process::id().to_string().into(),
             );
+        } else {
+            env.remove(std::ffi::OsStr::new(DIRECT_EXEC_PID));
         }
         let vars: Vec<_> = env
             .into_iter()
@@ -303,33 +306,6 @@ impl NativeExec {
         io::Error::last_os_error()
     }
 }
-fn direct_endpoint(tool: &str, argv: &[String], cwd: &Path, overrides: &[String]) -> bool {
-    // An update is installation maintenance even when a custom endpoint is set.
-    if native_update(tool, argv) {
-        return false;
-    }
-    match tool {
-        "claude" => {
-            overrides.iter().all(|k| {
-                matches!(
-                    k.as_str(),
-                    "ANTHROPIC_BASE_URL" | "ANTHROPIC_AUTH_TOKEN" | "ANTHROPIC_API_KEY"
-                )
-            }) && env::var("ANTHROPIC_BASE_URL").is_ok_and(|url| http_endpoint(&url))
-                && classify(tool, argv, cwd).is_ok()
-        }
-        "codex" => {
-            overrides.iter().all(|k| {
-                matches!(
-                    k.as_str(),
-                    "OPENAI_BASE_URL" | "OPENAI_API_KEY" | "CODEX_API_KEY"
-                )
-            }) && codex_external_endpoint(argv, cwd)
-        }
-        _ => false,
-    }
-}
-
 fn exec_error(error: io::Error) -> ExitCode {
     eprintln!("ccp: exec failed: {error}");
     ExitCode::from(if error.raw_os_error() == Some(libc::ENOENT) {
@@ -456,17 +432,6 @@ async fn run() -> Result<ExitCode> {
         .map(|k| (*k).into())
         .collect();
     override_names.sort_unstable();
-    if login_profile.is_none() && direct_endpoint(tool, &argv, &cwd, &override_names) {
-        let binary = binary
-            .as_deref()
-            .ok_or_else(|| Error::bad("binary", "Native executable not found on PATH."))?;
-        if env::var_os("CC_PROFILE_DEBUG").as_deref() == Some("1".as_ref()) {
-            eprintln!("ccp: {tool} custom endpoint -> native (unmanaged)");
-        }
-        return Ok(exec_error(
-            NativeExec::new(binary, tool, &argv, None).exec(),
-        ));
-    }
     let req = Request {
         request_id: Uuid::new_v4().to_string(),
         ticket: paths::secret()?,
@@ -477,6 +442,9 @@ async fn run() -> Result<ExitCode> {
         binary,
         override_names,
     };
+    if endpoint::selected(&req)? {
+        return endpoint::run(req, deadline).await;
+    }
     if req.managed_codex_stdio()
         && req.override_names.is_empty()
         && classify(tool, &req.argv, &req.cwd).is_ok_and(|i| i.intent == Intent::New)
@@ -526,7 +494,7 @@ async fn run() -> Result<ExitCode> {
             }
         }
     }
-    let error = NativeExec::new(binary, tool, &plan.argv, Some(&plan)).exec();
+    let error = NativeExec::new(binary, tool, &plan.argv, &plan).exec();
     let errno = error.raw_os_error().unwrap_or(libc::EIO);
     record_failure(&req, errno).await;
     Ok(exec_error(error))

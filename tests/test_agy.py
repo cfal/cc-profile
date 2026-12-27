@@ -36,6 +36,57 @@ class Antigravity(unittest.TestCase):
             _, c, _ = self.s.api("PATCH",f"accounts/{c['id']}",{"revision":c["revision"],"enabled":True})
         return c
 
+    def test_custom_endpoint_uses_default_with_native_acp_and_caller_proxy(self):
+        s = self.s
+        first, second = self.profile("first"), self.profile("second")
+        self.login_markers(first, second)
+        self.assertEqual(s.api("PUT", "current/agy", {"config_id": second["id"]})[0], 200)
+        s.env.update(ANTIGRAVITY_GEMINI_DIR="/ignored", ANTIGRAVITY_APP_DATA_DIR="/ignored",
+                     ANTIGRAVITY_CONFIG_REL_DIR="ignored", GOOGLE_GEMINI_BASE_URL="https://fixture.invalid",
+                     GEMINI_API_KEY="fixture-only", HTTPS_PROXY="http://caller.invalid:1234")
+        new = s.cli("agy", "--model", "gemini-test")
+        self.assertEqual(new.returncode, 0, new.stderr)
+        self.assertEqual(json.loads(new.stdout)["home"], second["home"])
+        for account in (first, second):
+            self.assertFalse((Path(account["home"]) / "usage-calls").exists())
+        uid = str(uuid.uuid4())
+        result = s.cli("agy", "--resume", uid)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"home":second["home"], "args":["--resume", uid]})
+        calls = [
+            ("authenticate", {"methodId":"gemini-api-key"}),
+            ("session/resume", {"sessionId":"untracked"}),
+        ]
+        wire = PRELUDE + "".join(json.dumps({"jsonrpc":"2.0","id":i,"method":method,"params":params}) + "\n"
+                                  for i, (method, params) in enumerate(calls))
+        result = subprocess.run([svc.LAUNCHER,"agy","acp","--stdio"], input=wire, text=True, capture_output=True,
+                                cwd=s.root,env=s.env,timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        init, auth, resume = map(json.loads, result.stdout.splitlines())
+        self.assertTrue(init["result"]["authMethods"])
+        for frame in (auth, resume):
+            self.assertEqual(frame["result"]["home"], second["home"])
+        obs = json.loads((Path(second["home"])/"last-acp-run").read_text())
+        self.assertEqual((obs["home"],obs["xdg_config_home"]), (s.env["HOME"],s.env["XDG_CONFIG_HOME"]))
+        self.assertEqual(obs["proxy"][1], s.env["HTTPS_PROXY"])
+        self.assertFalse(Path(obs["runtime"]).exists())
+        self.assertFalse((Path(first["home"])/"last-run").exists())
+        self.assertFalse(s.api("GET","startups")[1]["items"])
+        self.assertFalse(s.api("GET","sessions")[1]["items"])
+        for flags in (["--gemini_dir=/wrong"], ["acp", "--app-data-dir", "wrong"]):
+            denied = s.cli("agy", *flags)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertIn("storage", denied.stderr)
+        s.env["GOOGLE_GEMINI_BASE_URL"] = "invalid"
+        denied = s.cli("agy", "models")
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("GOOGLE_GEMINI_BASE_URL", denied.stderr)
+        del s.env["GEMINI_API_KEY"], s.env["GOOGLE_GEMINI_BASE_URL"]
+        self.assertEqual(s.cli("agy").returncode, 0)
+        self.assertEqual(s.api("GET","startups")[1]["items"][0]["config_id"], first["id"])
+        for account in (first, second):
+            self.assertTrue((Path(account["home"]) / "usage-calls").exists())
+
     def bridge(self, args, *calls):
         wire = "".join(json.dumps({"jsonrpc":"2.0","id":n,"method":m,"params":p})+"\n" for n,m,p in calls)
         result = subprocess.run([svc.LAUNCHER,"agy","acp",*args],input=PRELUDE+wire,text=True,capture_output=True,

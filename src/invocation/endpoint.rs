@@ -1,5 +1,4 @@
-use super::parse_invocation;
-use std::{cell::Cell, path::Path};
+use std::cell::Cell;
 use toml::{Table, Value};
 
 pub fn http_endpoint(raw: &str) -> bool {
@@ -24,38 +23,82 @@ pub fn http_endpoint(raw: &str) -> bool {
         })
 }
 
-// Endpoint configuration is accepted only for direct native execution. The daemon's
-// managed grammar must never accept it as part of a subscription launch.
-pub fn codex_external_endpoint(args: &[String], cwd: &Path) -> bool {
-    // Negative filter only. The grammar below must still identify real options.
-    if !args.iter().any(|arg| {
-        arg.strip_prefix("--config=")
-            .unwrap_or(arg)
-            .starts_with("model_providers=")
-    }) {
+// Inspect native configuration arguments independently of subscription routing.
+// A valid provider pair can accompany a command CCP would not otherwise manage.
+pub fn codex_external_endpoint(args: &[String]) -> bool {
+    if !args.iter().any(|arg| arg.contains("model_providers")) {
         return false;
     }
     let mut endpoint = CodexEndpoint::default();
-    parse_invocation("codex", args, cwd, Some(&mut endpoint), &mut None).is_ok()
-        && endpoint.selected()
+    let mut it = args.iter().map(String::as_str);
+    let mut listen = false;
+    while let Some(arg) = it.next() {
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        match flag {
+            "--" => break,
+            "-c" | "--config" => {
+                let Some(value) = inline.or_else(|| it.next()) else {
+                    return false;
+                };
+                if !endpoint.insert(value) {
+                    return false;
+                }
+            }
+            "--listen" => {
+                if listen || inline.or_else(|| it.next()) != Some("stdio://") {
+                    return false;
+                }
+                listen = true;
+            }
+            "--stdio" | "--for-session" | "--profile" | "-p" => return false,
+            "-m"
+            | "--model"
+            | "-C"
+            | "--cd"
+            | "-i"
+            | "--image"
+            | "-o"
+            | "--output-last-message"
+            | "--output-schema"
+            | "--add-dir"
+            | "--sandbox"
+            | "-s"
+            | "--ask-for-approval"
+            | "-a"
+            | "--enable"
+            | "--disable"
+            | "--env"
+            | "--url"
+                if inline.is_none() =>
+            {
+                it.next();
+            }
+            _ => {}
+        }
+    }
+    endpoint.selected()
 }
 
 #[derive(Default)]
-pub(super) struct CodexEndpoint(Table);
+struct CodexEndpoint(Table);
 
 impl CodexEndpoint {
-    pub(super) fn insert(&mut self, entry: &str) -> bool {
+    fn insert(&mut self, entry: &str) -> bool {
         let Some((key, raw)) = entry.split_once('=') else {
             return false;
         };
+        let key = key.trim();
         if !matches!(
             key,
             "model_provider" | "model_providers" | "model_catalog_json"
-        ) || self.0.contains_key(key)
-        {
+        ) {
+            return key != "profile" && !key.starts_with("model_providers.");
+        }
+        if self.0.contains_key(key) {
             return false;
         }
-        // Parse a single override value, never a TOML document.
         let Ok(parsed) = raw.trim().parse::<Value>() else {
             return false;
         };
@@ -97,6 +140,7 @@ impl CodexEndpoint {
 mod tests {
     use super::*;
     use crate::invocation::classify;
+    use std::path::Path;
 
     const BASE: &str = "https://fixture.invalid";
     const SELECT: &str = r#"model_provider="garcon_x""#;
@@ -137,7 +181,7 @@ mod tests {
             args
         };
         let valid = args(&[CATALOG, PROVIDERS, SELECT]);
-        assert!(codex_external_endpoint(&valid, cwd));
+        assert!(codex_external_endpoint(&valid));
         assert!(classify("codex", &valid, cwd).is_err());
         for entries in [
             vec![SELECT, &format!("{PROVIDERS}\nother=true")],
@@ -174,10 +218,7 @@ mod tests {
             vec![SELECT, &PROVIDERS.replace(BASE, "")],
             vec![SELECT, &PROVIDERS.replace(BASE, "file:///tmp/local")],
         ] {
-            assert!(
-                !codex_external_endpoint(&args(&entries), cwd),
-                "{entries:?}"
-            );
+            assert!(!codex_external_endpoint(&args(&entries)), "{entries:?}");
         }
         for extra in [
             vec!["--listen", "stdio://", "--listen=stdio://"],
@@ -187,7 +228,7 @@ mod tests {
         ] {
             let mut argv = valid.clone();
             argv.extend(extra.into_iter().map(str::to_owned));
-            assert!(!codex_external_endpoint(&argv, cwd));
+            assert!(!codex_external_endpoint(&argv));
         }
     }
 
@@ -201,9 +242,10 @@ mod tests {
             format!("--config={PROVIDERS}"),
             "-".into(),
         ];
-        assert!(codex_external_endpoint(&valid, cwd));
+        assert!(codex_external_endpoint(&valid));
         assert!(classify("codex", &valid, cwd).is_err());
         for argv in [
+            vec!["exec", "--config", SELECT, "--config", PROVIDERS, "-"],
             vec![
                 "exec",
                 "--ephemeral",
@@ -213,15 +255,22 @@ mod tests {
                 PROVIDERS,
                 "--help",
             ],
+            vec!["-c", PROVIDERS, "resume", "--last", "-c", SELECT],
             vec![
-                "exec",
-                "--ephemeral",
                 "--config",
                 SELECT,
                 "--config",
                 PROVIDERS,
-                "--ephemeral",
+                "review",
+                "--uncommitted",
             ],
+        ] {
+            let args: Vec<_> = argv.into_iter().map(str::to_owned).collect();
+            assert!(codex_external_endpoint(&args));
+            assert!(classify("codex", &args, cwd).is_err());
+        }
+        for argv in [
+            vec!["exec", "--model", "--config", SELECT, "--config", PROVIDERS],
             vec![
                 "exec",
                 "--ephemeral",
@@ -248,10 +297,9 @@ mod tests {
                 PROVIDERS,
             ],
             vec!["exec", "--ephemeral", "--config", PROVIDERS, SELECT],
-            vec!["exec", "--config", SELECT, "--config", PROVIDERS, "-"],
         ] {
             let args: Vec<_> = argv.into_iter().map(str::to_owned).collect();
-            assert!(!codex_external_endpoint(&args, cwd));
+            assert!(!codex_external_endpoint(&args));
         }
     }
 }

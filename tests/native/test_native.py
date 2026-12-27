@@ -76,6 +76,40 @@ class Native(unittest.TestCase):
         row = self.s.api("GET", "startups?tool=claude")[1]["items"][0]
         self.assertEqual(row["config_id"], second["id"])
 
+    @unittest.skipUnless(os.getenv("CCP_TEST_CODEX_OFFLINE") == "1",
+                         "requires the isolated native CLI fixture")
+    def test_claude_custom_endpoint_resumes_in_default_and_checks_settings(self):
+        s = self.s
+        first, second = [s.account("claude", name) for name in ("first", "second")]
+        self.assertEqual(s.api("PUT", "current/claude", {"config_id":second["id"]})[0], 200)
+        caller = s.root / "caller"
+        caller.mkdir()
+        home = Path(second["home"])
+        models = []
+        url = self.rejecting_endpoint(models)
+        s.env.update(ANTHROPIC_BASE_URL=url, ANTHROPIC_AUTH_TOKEN="fixture-only",
+                     CLAUDE_CONFIG_DIR=str(caller), DISABLE_AUTOUPDATER="1",
+                     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+        uid = str(uuid.uuid4())
+        args = ["claude", "-p", "--output-format", "json", "--model", "sonnet"]
+        for selector in ("--session-id", "--resume"):
+            before = len(models)
+            p = s.cli(*args, selector, uid, "Offline test")
+            self.assertGreater(len(models), before, (p.stdout, p.stderr))
+            self.assertEqual(json.loads(p.stdout)["session_id"], uid, p.stderr)
+            self.assertTrue(list(home.glob("projects/*/" + uid + ".jsonl")))
+            (home / "settings.json").write_text(json.dumps({"env":{"ANTHROPIC_BASE_URL":url}}))
+        self.assertFalse((Path(first["home"]) / "projects").exists())
+        self.assertFalse(list(caller.iterdir()))
+        before = len(models)
+        other = self.rejecting_endpoint(models)
+        (home / "settings.json").write_text(json.dumps({"env":{"ANTHROPIC_BASE_URL":other}}))
+        denied = s.cli(*args, "--resume", uid, "Offline test")
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("settings.json", denied.stderr)
+        self.assertEqual(len(models), before)
+        self.assertEqual(s.api("GET", "startups")[1]["items"], [])
+
     def rejecting_endpoint(self, models=None, posts=None):
         # A closed port triggers Codex's offline reconnect loop. A terminal HTTP
         # rejection lets the real CLI finish without sending any model traffic upstream.
@@ -127,7 +161,8 @@ class Native(unittest.TestCase):
                          "requires the isolated native Codex fixture")
     def test_codex_deferred_and_explicit_native_handshakes(self):
         a = self.s.account("codex", "owner")
-        self.s.account("codex", "other")
+        b = self.s.account("codex", "other")
+        self.assertEqual(self.s.api("PUT","current/codex",{"config_id":b["id"]})[0], 200)
         init = {"clientInfo":{"name":"garcon","title":"Garcon","version":"0.1.0"},
                 "capabilities":{"experimentalApi":True,"requestAttestation":False}}
         env = dict(self.s.env, TERM="xterm-256color", TERM_PROGRAM="vscode",
@@ -189,17 +224,18 @@ class Native(unittest.TestCase):
         custom_env = dict(env, CODEX_HOME=str(caller), GARCON_CODEX_PROVIDER_API_KEY_X="fixture")
         direct, result = asyncio.run(exchange(custom, "thread/start",
                                               {"model":"fixture","cwd":str(self.s.root)}, custom_env))
-        self.assertEqual(direct["codexHome"], str(caller))
+        self.assertEqual(direct["codexHome"], b["home"])
         thread = result["thread"]
         self.assertEqual(thread["modelProvider"], "garcon_x")
-        custom_path = ensure_rollout(thread, caller)
+        custom_path = ensure_rollout(thread, Path(b["home"]))
         cold, restored = asyncio.run(exchange(custom, "thread/resume", {"threadId":thread["id"]}, custom_env))
-        self.assertEqual(cold["codexHome"], str(caller))
+        self.assertEqual(cold["codexHome"], b["home"])
         saved = restored["thread"]
         self.assertEqual((saved["id"], saved["path"], saved["modelProvider"]),
                          (thread["id"], str(custom_path), "garcon_x"))
         self.assertEqual(self.s.api("GET", "startups")[1]["items"], [])
-        self.assertEqual(self.s.api("GET", "sessions")[1]["items"], [])
+        self.assertEqual(list(caller.iterdir()), [])
+        self.assertEqual(self.wait_for_owner(thread["id"])["config_id"], b["id"])
 
         public, new = asyncio.run(exchange([], "thread/start", {"ephemeral":False,"cwd":str(self.s.root)}))
         uid = new["thread"]["id"]

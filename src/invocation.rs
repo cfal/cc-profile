@@ -4,7 +4,6 @@ use uuid::Uuid;
 
 mod endpoint;
 mod oneshot;
-use endpoint::CodexEndpoint;
 pub use endpoint::{codex_external_endpoint, http_endpoint};
 pub use oneshot::CodexMcp;
 
@@ -58,13 +57,9 @@ impl Invocation {
     }
 }
 pub fn codex_stdio_command(args: &[String]) -> Result<(Intent, Vec<String>)> {
-    parse_stdio(args, None, &mut None)
+    parse_stdio(args, &mut None)
 }
-fn parse_stdio(
-    args: &[String],
-    mut endpoint: Option<&mut CodexEndpoint>,
-    option: &mut Option<usize>,
-) -> Result<(Intent, Vec<String>)> {
+fn parse_stdio(args: &[String], option: &mut Option<usize>) -> Result<(Intent, Vec<String>)> {
     let mut it = args.iter().map(String::as_str);
     if it.next() != Some("app-server") {
         return Err(unsupported());
@@ -75,7 +70,7 @@ fn parse_stdio(
     while let Some(flag) = it.next() {
         *option = Some(args.len() - it.len() - 1);
         match flag {
-            "--stdio" if !stdio && endpoint.is_none() => stdio = true,
+            "--stdio" if !stdio => stdio = true,
             "--listen=stdio://" if !stdio => {
                 stdio = true;
                 argv.push(flag.into());
@@ -84,7 +79,7 @@ fn parse_stdio(
                 stdio = true;
                 argv.extend([flag.into(), "stdio://".into()]);
             }
-            "--for-session" if intent == Intent::New && endpoint.is_none() => {
+            "--for-session" if intent == Intent::New => {
                 intent = Intent::Resume(native_id(it.next().unwrap_or(""))?)
             }
             "--config" => {
@@ -94,8 +89,7 @@ fn parse_stdio(
                     "features.goals=false"
                         | "features.wake_on_agent_messages=false"
                         | "features.default_mode_request_user_input=true"
-                ) && !endpoint.as_deref_mut().is_some_and(|e| e.insert(value))
-                {
+                ) {
                     return Err(unsupported());
                 }
                 argv.extend([flag.into(), value.into()]);
@@ -331,7 +325,7 @@ fn agy_terminal(args: &[String]) -> Result<(Intent, bool, Option<&'static str>)>
     ))
 }
 pub fn classify(tool: &str, args: &[String], cwd: &Path) -> Result<Invocation> {
-    parse_invocation(tool, args, cwd, None, &mut None)
+    parse_invocation(tool, args, cwd, &mut None)
 }
 
 // On a parse failure, retain only a known option name or its one-based position.
@@ -342,7 +336,7 @@ pub(crate) fn classify_for_log(
     cwd: &Path,
 ) -> (Result<Invocation>, Option<String>) {
     let mut option = None;
-    let result = parse_invocation(tool, args, cwd, None, &mut option);
+    let result = parse_invocation(tool, args, cwd, &mut option);
     let hint = option.map(|index| {
         let key = args[index].split('=').next().unwrap();
         match key {
@@ -387,7 +381,6 @@ fn parse_invocation(
     tool: &str,
     args: &[String],
     cwd: &Path,
-    mut endpoint: Option<&mut CodexEndpoint>,
     option: &mut Option<usize>,
 ) -> Result<Invocation> {
     if native_update(tool, args) {
@@ -447,7 +440,7 @@ fn parse_invocation(
         && !matches!(args.get(1).map(String::as_str), Some("--help" | "-h"))
     {
         return Ok(Invocation {
-            intent: parse_stdio(args, endpoint, option)?.0,
+            intent: parse_stdio(args, option)?.0,
             codex_mcp: None,
             agy_pool: None,
             agy_tui: false,
@@ -544,13 +537,13 @@ fn parse_invocation(
                     return Err(unsupported());
                 }
             }
-            (false, "-c" | "--config") if words.is_empty() && endpoint.is_none() => {
+            (false, "-c" | "--config") if words.is_empty() => {
                 if inline.is_some() || !codex.add_config(value()?, option_index + 1) {
                     return Err(unsupported());
                 }
                 exec_config = true;
             }
-            (false, "--enable" | "--disable") if endpoint.is_none() => {
+            (false, "--enable" | "--disable") => {
                 if !codex.add_feature(key, value()?) {
                     return Err(unsupported());
                 }
@@ -569,7 +562,7 @@ fn parse_invocation(
                     return Err(unsupported());
                 }
                 // Codex accepts this global option before exec, not after it.
-                tui_only |= !words.is_empty() || policy != "never" || endpoint.is_some();
+                tui_only |= !words.is_empty() || policy != "never";
             }
             (false, "--config") if matches!(words.first(), Some(("exec" | "e", true))) => {
                 let entry = value()?;
@@ -584,8 +577,7 @@ fn parse_invocation(
                         | "model_reasoning_effort=\"xhigh\""
                         | "model_reasoning_effort=\"max\""
                         | "model_reasoning_effort=\"ultra\""
-                ) && !endpoint.as_deref_mut().is_some_and(|e| e.insert(entry))
-                {
+                ) {
                     return Err(unsupported());
                 }
                 exec_config = true;

@@ -1,9 +1,9 @@
 use crate::{
     invocation::{Intent, Invocation, classify, exact_id_required, native_id},
-    native::{Build, env_patch, validate_binary},
+    native::{Build, env_patch, profile_home_env, validate_binary},
     protocol::{
-        CODEX_BROWSE_MAX_PROFILES, DEFAULT_ACCOUNT_DECISION, Plan, RoutingMode, VERSION,
-        profile_login_args,
+        CODEX_BROWSE_MAX_PROFILES, DEFAULT_ACCOUNT_DECISION, ENDPOINT_DECISION, EndpointRequest,
+        Plan, RoutingMode, VERSION, profile_login_args,
     },
     quota::{Allowance, WindowExpiry, cached_allowance},
     session_search::{self, Outcome},
@@ -207,6 +207,46 @@ fn insert_binding(
 enum Selection {
     Allow(Config, &'static str),
     Refuse(Option<Config>, Error),
+}
+
+fn default_account(db: &Connection, tool: &str) -> Result<Selection> {
+    Ok(
+        match configs(db, tool)?
+            .into_iter()
+            .find(|c| c.is_default_account && c.enabled)
+        {
+            Some(c) if c.present() => Selection::Allow(c, DEFAULT_ACCOUNT_DECISION),
+            Some(c) => Selection::Refuse(Some(c), denial("current_missing", None, None)),
+            None => Selection::Refuse(None, denial("no_current", None, None)),
+        },
+    )
+}
+
+pub fn endpoint_home(store: &Store, build: &Build, req: EndpointRequest) -> Result<Plan> {
+    if Uuid::parse_str(&req.request_id).is_err() {
+        return Err(Error::bad("bad_request", "Invalid endpoint request ID."));
+    }
+    if req.tool == "agy" {
+        crate::agy::require_version(&build.version)?;
+    }
+    validate_binary(build, Some(&req.binary))?;
+    let c = match default_account(&*store.db()?, &req.tool)? {
+        Selection::Allow(c, _) => c,
+        Selection::Refuse(_, err) => return Err(err),
+    };
+    // Keep the caller's proxy even when the subscription uses a different one.
+    let key = profile_home_env(&req.tool);
+    Ok(Plan {
+        v: VERSION,
+        request_id: req.request_id,
+        tool: req.tool,
+        config_id: c.id,
+        label: c.label,
+        decision: ENDPOINT_DECISION.into(),
+        env_set: [(key.into(), c.home.to_string_lossy().into_owned())].into(),
+        env_unset: vec![],
+        argv: vec![],
+    })
 }
 
 fn eligible_accounts(accounts: Vec<Config>) -> impl Iterator<Item = Config> {
@@ -474,16 +514,7 @@ fn choose(
             }
             Ok(Selection::Allow(c, "sticky"))
         }
-        Intent::Misc => Ok(
-            match configs(db, &req.tool)?
-                .into_iter()
-                .find(|c| c.is_default_account && c.enabled)
-            {
-                Some(c) if c.present() => Selection::Allow(c, DEFAULT_ACCOUNT_DECISION),
-                Some(c) => Selection::Refuse(Some(c), denial("current_missing", None, None)),
-                None => reject("no_current"),
-            },
-        ),
+        Intent::Misc => default_account(db, &req.tool),
     }
 }
 

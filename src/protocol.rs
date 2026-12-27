@@ -6,6 +6,8 @@ pub const PRIVATE_REQUEST_MAX_BYTES: usize = 256 * 1024;
 pub const QUOTA_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 // Keep this value compatible with existing launchers and startup history.
 pub const DEFAULT_ACCOUNT_DECISION: &str = "current";
+pub const ENDPOINT_HOME: &str = "/v3/endpoint-home";
+pub const ENDPOINT_DECISION: &str = "custom_endpoint";
 pub const ACP_LAUNCH: &str = "/v4/agy-acp/launch";
 pub const ACP_CHECK: &str = "/v4/agy-acp/check";
 pub const ACP_LIST: &str = "/v4/agy-acp/list";
@@ -72,6 +74,16 @@ pub fn profile_login_args(tool: &str, status: bool) -> Option<&'static [&'static
         _ => None,
     }
 }
+// Endpoint credentials and arguments (including inline provider definitions)
+// stay in the launcher. The daemon only supplies the default storage location.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EndpointRequest {
+    pub request_id: String,
+    pub tool: String,
+    pub binary: PathBuf,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {

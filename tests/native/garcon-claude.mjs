@@ -43,5 +43,5 @@ const discovery = new ClaudeSlashCommandDiscovery(config.binary, () => undefined
 assert.deepEqual((await discovery.discover(process.cwd())).map(c => c.name), ['fixture']);
 assert.equal((await runSingleQuery('external', {
   envOverrides: { ANTHROPIC_BASE_URL: 'https://fixture.invalid', ANTHROPIC_AUTH_TOKEN: 'fixture-only' },
-}, deps)).trim(), 'caller');
+}, deps)).trim(), 'other');
 console.log(JSON.stringify(id));

@@ -82,6 +82,33 @@ sys.exit(17)
                 self.assertEqual(json.loads(p.stdout)[0], ["test"])
                 self.assertEqual(p.stderr, "ccp: claude/work -> /physical/home\n" if value == "1" else "")
 
+    def test_custom_endpoint_only_requests_a_home_and_validates_the_reply(self):
+        selected = self.root / "default"
+        selected.mkdir()
+        self.env.update(CLAUDE_CONFIG_DIR="/ignored", ANTHROPIC_BASE_URL="https://fixture.invalid",
+                        ANTHROPIC_AUTH_TOKEN="private-fixture")
+        argv = ["--unrecognized", "private prompt"]
+        def reply(r):
+            return dict(self.plan(dict(r, argv=[])), decision="custom_endpoint",
+                        env_set={"CLAUDE_CONFIG_DIR": str(selected)})
+        self.respond = lambda path, r: (200, reply(r))
+        result = self.run_ccp("claude", *argv)
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertEqual(json.loads(result.stdout)[:5], [argv, str(selected), "test-editor", None, "stdin with spaces\n"])
+        route, raw = self.calls.pop()
+        self.assertEqual(route, "/v3/endpoint-home")
+        self.assertEqual(set(json.loads(raw)), {"tool", "request_id", "binary"})
+        for change in (
+            {"decision":"round_robin"}, {"argv":["--help"]}, {"request_id":"other"},
+            {"config_id":0}, {"tool":"codex"}, {"env_unset":["HTTP_PROXY"]},
+            {"env_set":{"CLAUDE_CONFIG_DIR":str(selected),"HTTPS_PROXY":"http://wrong.invalid"}},
+            {"env_set":{"CLAUDE_CONFIG_DIR":"relative"}},
+        ):
+            self.respond = lambda path, r: (200, dict(reply(r), **change))
+            result = self.run_ccp("claude", *argv)
+            self.assertEqual((result.returncode, result.stdout), (1,""), change)
+            self.assertIn("Invalid launch plan", result.stderr)
+
     def test_codex_is_the_native_process_for_chats_and_exact_resumes(self):
         exe = self.root/"codex"
         exe.write_text("#!" + sys.executable + "\n" + """
