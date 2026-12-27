@@ -113,11 +113,9 @@ impl Drop for Scratch {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
-async fn neutral(req: &Request, argv: &[String], init: &Value) -> Result<Value> {
+async fn neutral_server(req: &Request, argv: &[String]) -> Result<(Scratch, Server)> {
     let base = paths::scratch_dir()?;
     paths::private_dir(&base)?;
-    let public_home = base.join("codex-router-home");
-    paths::private_dir(&public_home)?;
     let path = base.join(format!("codex-init-{}", Uuid::new_v4()));
     fs::DirBuilder::new().mode(0o700).create(&path)?;
     let scratch = Scratch(path);
@@ -129,14 +127,41 @@ async fn neutral(req: &Request, argv: &[String], init: &Value) -> Result<Value> 
         .env_clear()
         .envs(neutral_env(env::vars_os(), &scratch.0))
         .stderr(Stdio::null());
-    let mut server = Server::spawn(cmd)?;
+    Ok((scratch, Server::spawn(cmd)?))
+}
+
+async fn neutral(req: &Request, argv: &[String], init: &Value) -> Result<Value> {
+    let (scratch, mut server) = neutral_server(req, argv).await?;
     let reply = server.handshake(init, &scratch.0).await;
     let _ = server.child.kill().await;
     let mut reply = reply?;
     if let Some(result) = reply.get_mut("result") {
+        let public_home = paths::scratch_dir()?.join("codex-router-home");
+        paths::private_dir(&public_home)?;
         result["codexHome"] = json!(public_home);
     }
     Ok(reply)
+}
+
+// Only the launcher knows the caller's native home. A directly created or
+// legacy thread there is outside the daemon's registry. Never route to it.
+async fn missing_thread(denial: &Error, id: &str) -> bool {
+    if denial.1 != "unknown_session" {
+        return false;
+    }
+    let Ok(id) = Uuid::parse_str(id) else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || {
+        let home = env::var_os("CODEX_HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| env::home_dir().map(|dir| dir.join(".codex")));
+        home.and_then(|p| std::path::absolute(p).ok())
+            .is_some_and(|p| ccpd::session_search::codex_home_missing(&p, id))
+    })
+    .await
+    .unwrap_or(false)
 }
 
 fn pinned(base: &Request, id: &str) -> Request {
@@ -215,6 +240,10 @@ impl Connection {
         let bin = self.base.binary.as_ref().ok_or_else(bad)?;
         let home = Path::new(plan.env_set.get("CODEX_HOME").ok_or_else(bad)?);
         let mut server = Server::spawn(command(bin, &self.argv, plan))?;
+        self.replay(&mut server, home).await?;
+        Ok(server)
+    }
+    async fn replay(&self, server: &mut Server, home: &Path) -> Result<()> {
         let mut reply = server.handshake(&self.init, home).await?;
         if let Some(result) = reply.get_mut("result") {
             result["codexHome"] = self.hello["result"]["codexHome"].clone();
@@ -234,7 +263,23 @@ impl Connection {
         if let Some(ready) = &self.ready {
             write(&mut server.input, &bytes(ready)?).await?;
         }
-        Ok(server)
+        Ok(())
+    }
+    // Ask the installed CLI for its per-method error. A disposable process
+    // must never appear to have opened or created a usable thread.
+    async fn missing_reply(&self, call: &Value) -> Result<Value> {
+        let (scratch, mut server) = neutral_server(&self.base, &self.argv).await?;
+        let reply = async {
+            self.replay(&mut server, &scratch.0).await?;
+            server.exchange(call).await
+        }
+        .await;
+        let _ = server.child.kill().await;
+        let reply = reply?;
+        if !reply["error"]["code"].is_i64() || !reply["error"]["message"].is_string() {
+            return Err(bad());
+        }
+        Ok(reply)
     }
     async fn plans(&self, all: bool) -> Result<Vec<(Plan, i64)>> {
         let plans: Vec<(Plan, i64)> =
@@ -392,15 +437,26 @@ impl Connection {
                     }
                 };
                 if let Some(id) = source_id {
-                    let local_read = ephemeral.borrow().contains(&id)
+                    let local = ephemeral.borrow().contains(&id);
+                    let local_read = local
                         && !matches!(
                             call["method"].as_str(),
                             Some("thread/resume" | "thread/fork")
                         );
-                    if !local_read && self.owner(&id).await.ok() != Some(plan.config_id) {
-                        let msg = "Thread is not available on this connection. Open a new connection for its owner.";
-                        send(out, &error(pending::error_id(&call), msg)).await?;
-                        continue;
+                    if !local_read {
+                        let forward = match self.owner(&id).await {
+                            Ok(owner) => owner == plan.config_id,
+                            Err(e) => {
+                                !local
+                                    && pending::valid_id(&call["id"])
+                                    && missing_thread(&e, &id).await
+                            }
+                        };
+                        if !forward {
+                            let msg = "Thread is not available on this connection. Open a new connection for its owner.";
+                            send(out, &error(pending::error_id(&call), msg)).await?;
+                            continue;
+                        }
                     }
                     // source() stripped path selectors; forward the validated ID, not the original bytes.
                     line = bytes(&call)?;
@@ -568,7 +624,19 @@ async fn route(req: Request, out: &Out) -> Result<Option<(Connection, Incoming, 
                     },
                 )));
             }
-            Err(e) => send(out, &error(&id, &e.2)).await?,
+            Err(e) => {
+                // source() has already stripped path and rejected inline history.
+                // If the private exchange fails, preserve the original refusal.
+                let reply = if let Some(uid) = &sid
+                    && missing_thread(&e, uid).await
+                    && let Ok(reply) = c.missing_reply(&call).await
+                {
+                    reply
+                } else {
+                    error(&id, &e.2)
+                };
+                send(out, &reply).await?;
+            }
         }
     }
     Ok(None)
@@ -636,12 +704,16 @@ mod tests {
     #[test]
     fn mismatch_keys_reports_sorted_differing_keys() {
         let a = json!({"userAgent": "garcon/0.177.4", "platformOs": "linux", "removed": 1});
-        let b = json!({"userAgent": "other/0.177.4", "platformOs": "linux", "changedProtocol": true});
+        let b =
+            json!({"userAgent": "other/0.177.4", "platformOs": "linux", "changedProtocol": true});
         assert_eq!(
             mismatch_keys(Some(&a), Some(&b)),
             vec!["changedProtocol", "removed", "userAgent"]
         );
         assert_eq!(mismatch_keys(None, Some(&b)), vec!["<result>"]);
-        assert_eq!(mismatch_keys(Some(&json!(true)), Some(&b)), vec!["<result>"]);
+        assert_eq!(
+            mismatch_keys(Some(&json!(true)), Some(&b)),
+            vec!["<result>"]
+        );
     }
 }

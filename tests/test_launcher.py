@@ -13,7 +13,7 @@ import threading
 import time
 import unittest
 
-from test_service import LAUNCHER
+from test_service import FAKE, LAUNCHER
 
 
 @unittest.skipUnless(LAUNCHER.is_file(), "build ccp first")
@@ -153,6 +153,53 @@ sys.exit(17)
         self.env.pop("HOME")
         p=self.run_ccp("claude")
         self.assertEqual(p.returncode,17,p.stderr)
+
+    def test_codex_only_treats_a_confirmed_unknown_session_as_missing(self):
+        exe = self.root/"codex"
+        exe.write_text("#!"+sys.executable+"\n"+FAKE)
+        exe.chmod(0o700)
+        home = self.root/"selected"
+        home.mkdir()
+        uid = "11111111-1111-4111-8111-111111111111"
+        self.env.update(FIXTURE_MISSING_THREAD=uid, CC_PROFILE_TEMP_PATH=str(self.root))
+        reasons = [
+            (409,"owner_disabled"), (409,"owner_missing"), (409,"rollout_conflict"),
+            (404,"rollout_pruned"), (503,"rollout_pending"), (503,"rollout_limit"),
+            (503,"rollout_unavailable"), (503,"session_search_changed"),
+            (503,"session_search_unavailable"), (503,"session_search_limit"),
+            (404,None), (503,"unknown_session"),
+        ]
+        # Identical text for every reason, including an old message-only daemon.
+        message = "No managed mapping for this session ID. See Sessions; ccp never guesses its owner."
+        denials = iter(reasons * 2)
+        def respond(path, req):
+            if path in ("/v4/codex-stdio/check", "/v2/observations"):
+                return 200, None
+            if path == "/v4/codex-stdio/launch" and "--for-session" not in req["argv"]:
+                return 200, dict(self.plan(req), decision="round_robin",env_set={"CODEX_HOME":str(home)})
+            if path in ("/v4/codex-stdio/owner", "/v4/codex-stdio/launch"):
+                status, reason = next(denials)
+                return status, dict(message=message,error=reason) if reason else dict(message=message)
+            return 500, {}
+        self.respond = respond
+        frames = [{"id":"init","method":"initialize","params":{}},{"method":"initialized"}]
+        for phase in ("before","after"):
+            if phase == "after":
+                frames.append({"id":"start","method":"thread/start","params":{}})
+            for n in range(len(reasons)):
+                frames.append({"id":phase+str(n),"method":"thread/read","params":{"threadId":uid}})
+        p = subprocess.run([LAUNCHER,"codex","app-server"],env=self.env,cwd=self.root,
+                           input="".join(json.dumps(f)+"\n" for f in frames),
+                           capture_output=True,text=True,timeout=12)
+        self.assertEqual(p.returncode,0,p.stderr)
+        replies = {v["id"]:v for v in map(json.loads,p.stdout.splitlines())}
+        self.assertIn("result",replies["start"])
+        for n, reason in enumerate(reasons):
+            self.assertEqual(replies["before"+str(n)]["error"],{"code":-32001,"message":message}, reason)
+            error = replies["after"+str(n)]["error"]
+            self.assertEqual(error["code"],-32001,reason)
+            self.assertIn("Open a new connection",error["message"])
+        self.assertIsNone(next(denials,None))
 
     def test_managed_stdio_never_falls_back_to_legacy_admission(self):
         self.respond=lambda path,r: (404,{}) if path.startswith("/v4/") else (200,self.plan(r))

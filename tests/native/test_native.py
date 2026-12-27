@@ -159,6 +159,80 @@ class Native(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("CCP_TEST_CODEX_OFFLINE") == "1",
                          "requires the isolated native Codex fixture")
+    def test_codex_unknown_thread_replies_match_installed_server(self):
+        s = self.s
+        s.api("PUT","settings",{"routing_mode":"round_robin"})
+        a, b = [s.account("codex", name) for name in ("first", "second")]
+        self.assertEqual(s.api("PUT","current/codex",{"config_id":b["id"]})[0],200)
+        home = s.root / "empty-codex"
+        home.mkdir()
+        uid = str(uuid.uuid4())
+        methods = ("thread/resume","thread/fork","thread/read","thread/turns/list","thread/items/list")
+
+        async def check(managed, expected=None):
+            command = [test_service.LAUNCHER, "codex"] if managed else ["codex"]
+            child = await asyncio.create_subprocess_exec(
+                *command, "app-server", cwd=s.root, env=dict(s.env, CODEX_HOME=str(home)),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+            async def request(i, method, params):
+                frame = {"id":i, "method":method, "params":params}
+                child.stdin.write(json.dumps(frame).encode() + b"\n")
+                while line := await child.stdout.readline():
+                    msg = json.loads(line)
+                    if "method" not in msg:
+                        self.assertEqual(msg["id"], i)
+                        return msg
+                self.fail("Native server stopped while handling " + method)
+
+            async def errors(bound):
+                replies = []
+                for n, method in enumerate(methods):
+                    i = 2+n if n % 2 == 0 else "call-" + str(n)
+                    reply = await request(i, method, {"threadId":uid})
+                    self.assertIn("error", reply, (method, bound, reply))
+                    error = reply["error"]
+                    replies.append((i, error["code"], error["message"]))
+                return replies
+
+            try:
+                async with asyncio.timeout(45):
+                    hello = await request(1, "initialize", {
+                        "clientInfo":{"name":"test","title":"Test","version":"0"},
+                        "capabilities":{"experimentalApi":True}})
+                    self.assertIn("result", hello)
+                    child.stdin.write(b'{"method":"initialized"}\n')
+                    before = await errors(False)
+                    loaded = await request(10,"thread/loaded/list",{})
+                    self.assertEqual(loaded["result"]["data"], [])
+                    if not managed:
+                        self.assertEqual(hello["result"]["codexHome"], str(home))
+                        return before
+                    self.assertEqual(before, expected)
+                    self.assertFalse(s.api("GET","sessions")[1]["items"])
+                    rows = s.api("GET","startups")[1]["items"]
+                    self.assertEqual([(r["reason"],r["config_id"]) for r in rows],
+                                     [("unknown_session",None)] * len(methods))
+                    started = await request(11,"thread/start",{"cwd":str(s.root)})
+                    thread = started["result"]["thread"]
+                    self.assertTrue(Path(thread["path"]).is_relative_to(a["home"]))
+                    self.assertEqual(await errors(True), expected)
+                    loaded = await request(12,"thread/loaded/list",{})
+                    self.assertEqual(loaded["result"]["data"], [thread["id"]])
+                    self.assertFalse(s.api("GET","sessions?native_id="+uid)[1]["items"])
+            finally:
+                child.stdin.close()
+                try:
+                    await asyncio.wait_for(child.communicate(),5)
+                except TimeoutError:
+                    child.kill()
+                    await child.wait()
+
+        expected = asyncio.run(check(False))
+        asyncio.run(check(True,expected))
+
+    @unittest.skipUnless(os.getenv("CCP_TEST_CODEX_OFFLINE") == "1",
+                         "requires the isolated native Codex fixture")
     def test_codex_deferred_and_explicit_native_handshakes(self):
         a = self.s.account("codex", "owner")
         b = self.s.account("codex", "other")

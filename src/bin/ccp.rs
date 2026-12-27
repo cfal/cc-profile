@@ -189,6 +189,7 @@ fn validate<'a>(plan: &'a Plan, req: &Request) -> Result<(&'a str, Option<Invoca
 
 #[derive(Deserialize)]
 struct Denial {
+    error: Option<String>,
     message: String,
 }
 
@@ -216,10 +217,19 @@ async fn request<T: DeserializeOwned>(
             }
         };
         if status != axum::http::StatusCode::OK {
-            let msg = serde_json::from_slice::<Denial>(&reply)
-                .map(|v| v.message)
-                .unwrap_or_else(|_| format!("Router refused the request ({status}). Check that ccp and ccpd are up to date."));
-            return Err(Error(status, "refused", msg));
+            let denial = serde_json::from_slice::<Denial>(&reply).unwrap_or_else(|_| Denial {
+                error: None,
+                message: format!(
+                    "Router refused the request ({status}). Check that ccp and ccpd are up to date."
+                ),
+            });
+            // Other 404s include pruned rollouts. Never infer absence from the
+            // HTTP status or a human-readable message alone.
+            let reason = match (status, denial.error.as_deref()) {
+                (axum::http::StatusCode::NOT_FOUND, Some("unknown_session")) => "unknown_session",
+                _ => "refused",
+            };
+            return Err(Error(status, reason, denial.message));
         }
         return serde_json::from_slice(&reply).map_err(|_| invalid());
     }

@@ -56,6 +56,83 @@ class DeferredCodex(unittest.TestCase):
         first, = self.connection(("thread/start",{}))
         self.assertEqual(first["result"]["home"],self.a["home"])
 
+    def test_unknown_threads_use_native_errors_before_and_after_binding(self):
+        s = self.s
+        uid = str(uuid.uuid4())
+        s.env["FIXTURE_MISSING_THREAD"] = uid
+        s.api("PUT", "settings", {"routing_mode":"round_robin"})
+        missing = (-32600, "no rollout found for thread id " + uid)
+        unloaded = (-32600, "thread not loaded: " + uid)
+        expected = {
+            "thread/resume":missing, "thread/fork":missing,
+            "thread/read":unloaded, "thread/turns/list":unloaded,
+            "thread/items/list":(-32601, "thread/items/list is not supported yet"),
+        }
+        with self.live_connection() as rpc:
+            for location in ("neutral", Path(self.a["home"]).name):
+                for method, (code, message) in expected.items():
+                    with self.subTest(location=location, method=method):
+                        # An untrusted path must never reach either native process.
+                        params = {"threadId":uid.upper(), "path":self.b["home"]+"/wrong.jsonl"}
+                        result = rpc(method, params)
+                        self.assertEqual(result, {"id":7, "error":{
+                            "code":code, "message":message, "data":location}})
+                if location == "neutral":
+                    self.assertEqual(s.api("GET","sessions")[1]["items"], [])
+                    rows = s.api("GET","startups")[1]["items"]
+                    self.assertEqual([(r["reason"],r["config_id"]) for r in rows],
+                                     [("unknown_session",None)] * len(expected))
+                    self.assertFalse(list(s.scratch.glob("codex-init-*")))
+                    started = rpc("thread/start", {})["result"]
+                    self.assertEqual(started["home"],self.a["home"])
+            thread = started["thread"]["id"]
+            self.assertEqual(rpc("thread/read",{"threadId":thread})["result"]["home"], self.a["home"])
+        self.assertEqual([r["native_id"] for r in s.api("GET","sessions")[1]["items"]], [thread])
+        next_start, = self.connection(("thread/start",{}))
+        self.assertEqual(next_start["result"]["home"],self.b["home"])
+
+    def test_caller_home_evidence_or_incomplete_walk_vetoes_native_missing_reply(self):
+        s = self.s
+        uid = str(uuid.uuid4())
+        s.env["FIXTURE_MISSING_THREAD"] = uid
+        for name in (".codex", "legacy"):
+            home = s.root / name
+            home.mkdir(exist_ok=True)
+            if name == "legacy":
+                s.env["CODEX_HOME"] = str(home)
+            marker = home / ("history-" + uid + ".saved")
+            marker.write_bytes(b"fixture")
+            with self.live_connection() as rpc:
+                for bound in (False, True):
+                    if bound:
+                        self.assertIn("result",rpc("thread/start",{}))
+                    self.assertEqual(rpc("thread/fork",{"threadId":uid})["error"]["code"],-32001)
+            marker.unlink()
+        # The root is now an invalid directory. Failure to walk it cannot prove absence.
+        s.env["CODEX_HOME"] = str(home / "file")
+        (home / "file").touch()
+        denied, = self.connection(("thread/read",{"threadId":uid}))
+        self.assertEqual(denied["error"]["code"],-32001)
+        self.assertFalse(s.api("GET","sessions?native_id="+uid)[1]["items"])
+
+    def test_unexpected_success_from_neutral_server_cannot_bind_or_create_a_session(self):
+        # Without a missing-thread fixture the stand-in accepts any fork.
+        failed, started = self.connection(("thread/fork",{"threadId":str(uuid.uuid4())}),("thread/start",{}))
+        self.assertEqual(failed["error"]["code"], -32001)
+        self.assertEqual(started["result"]["home"],self.a["home"])
+        self.assertEqual(len(self.s.api("GET","sessions")[1]["items"]),1)
+
+    def test_unknown_terminal_and_pinned_resumes_still_require_an_owner(self):
+        uid = str(uuid.uuid4())
+        for args in (["resume",uid], ["exec","resume",uid,"continue"], ["app-server","--for-session",uid]):
+            with self.subTest(args=args):
+                result = self.s.cli("codex",*args)
+                self.assertEqual((result.returncode,result.stdout),(1,""))
+                self.assertIn("No managed mapping", result.stderr)
+        self.assertFalse(self.s.api("GET","sessions")[1]["items"])
+        self.assertEqual([r["reason"] for r in self.s.api("GET","startups")[1]["items"]],
+                         ["unknown_session"] * 3)
+
     def test_unmapped_thread_is_found_outside_rollout_directories_and_stays_bound(self):
         uid = str(uuid.uuid4())
         marker = Path(self.b["home"]) / ("thread-" + uid + ".bundle")
@@ -85,10 +162,12 @@ class DeferredCodex(unittest.TestCase):
             ("thread/fork",{"threadId":ua,"path":misleading}))
         self.assertIn("error",failed)
         self.assertEqual(resumed["result"]["home"],self.b["home"])
-        self.assertIn("error",foreign)
+        self.assertEqual(foreign["error"]["code"],-32001)
+        self.assertIn("Open a new connection", foreign["error"]["message"])
         bad, fork = self.connection(("thread/resume",{"threadId":ub,"history":[]}),
                                     ("thread/fork",{"threadId":ub,"path":misleading}))
-        self.assertIn("error",bad)
+        self.assertEqual(bad["error"]["code"],-32001)
+        self.assertIn("inline history",bad["error"]["message"])
         child = fork["result"]["thread"]["id"]
         self.assertNotEqual(child,ub)
         result, = self.connection(("thread/resume",{"threadId":child}))
@@ -98,7 +177,8 @@ class DeferredCodex(unittest.TestCase):
         self.assertEqual(self.s.api("PATCH","accounts/"+str(self.b["id"]),
                                     {"enabled":False,"revision":revision})[0],200)
         result, = self.connection(("thread/read",{"threadId":ub}))
-        self.assertIn("error",result)
+        self.assertEqual(result["error"]["code"],-32001)
+        self.assertIn("disabled",result["error"]["message"])
 
     def test_private_replay_failure_does_not_dispatch_or_retry_the_activation(self):
         for c in (self.a,self.b):

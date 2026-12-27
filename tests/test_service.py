@@ -54,9 +54,25 @@ if t == "claude" and "--input-format" in sys.argv:
     sys.exit()
 if sys.argv[1:2] == ["app-server"]:
     if (home/"track-child").exists(): (home/"child-pid").write_text(str(os.getpid()))
+    ready = False
     for line in sys.stdin:
         r = json.loads(line)
+        if r.get("method") == "initialized": ready = True
         if "id" not in r: continue
+        missing = os.getenv("FIXTURE_MISSING_THREAD")
+        if missing and r.get("params",{}).get("threadId") == missing:
+            method = r["method"]
+            assert ready and "path" not in r["params"] and not r["params"].get("history")
+            code = -32600
+            if method in ("thread/resume", "thread/fork"):
+                message = f"no rollout found for thread id {missing}"
+            elif method in ("thread/read", "thread/turns/list"):
+                message = f"thread not loaded: {missing}"
+            else:
+                code, message = -32601, f"{method} is not supported yet"
+            location = "neutral" if home.name.startswith("codex-init-") else home.name
+            print(json.dumps({"id":r["id"],"error":{"code":code,"message":message,"data":location}}),flush=True)
+            continue
         result = {}
         if r["method"] == "initialize":
             origin = os.getenv("CODEX_INTERNAL_ORIGINATOR_OVERRIDE") or "fixture"

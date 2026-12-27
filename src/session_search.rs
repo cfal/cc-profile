@@ -11,6 +11,7 @@ use std::{
     collections::HashSet,
     io,
     os::fd::OwnedFd,
+    path::Path,
     sync::{
         OnceLock,
         atomic::{AtomicUsize, Ordering},
@@ -56,26 +57,19 @@ impl Registry {
     }
 
     pub(crate) fn search(self, id: Uuid) -> Proof {
-        let search = Search {
-            registry: &self,
-            id,
-            needle: id.to_string(),
-            end: Instant::now() + SEARCH_BUDGET,
-            result: OnceLock::new(),
-            next: AtomicUsize::new(0),
-        };
+        let search = Search::new(id, &self.roots);
         // Stop all walks at the first match or incomplete read. No SQL lock
         // is held while visiting the trees.
         std::thread::scope(|scope| {
             for _ in 1..self.profiles.len().min(WORKERS) {
                 if std::thread::Builder::new()
-                    .spawn_scoped(scope, || search.worker())
+                    .spawn_scoped(scope, || search.worker(&self.profiles))
                     .is_err()
                 {
                     break; // The calling thread can always drain the queue.
                 }
             }
-            search.worker();
+            search.worker(&self.profiles);
         });
         let outcome = search.result.into_inner().unwrap_or(Outcome::Missing);
         Proof {
@@ -83,6 +77,19 @@ impl Registry {
             outcome,
         }
     }
+}
+
+/// A caller's unmanaged home can veto a missing-thread reply, but can
+/// never establish an owner. An incomplete walk also vetoes the reply.
+pub fn codex_home_missing(home: &Path, id: Uuid) -> bool {
+    let dir = match open_home(home) {
+        Ok(dir) => dir,
+        Err(e) => return e.kind() == io::ErrorKind::NotFound,
+    };
+    matches!(
+        Search::new(id, &HashSet::new()).walk(&dir, true, 0, false),
+        Ok(false)
+    )
 }
 
 pub(crate) struct Proof {
@@ -101,7 +108,7 @@ impl Proof {
 }
 
 struct Search<'a> {
-    registry: &'a Registry,
+    roots: &'a HashSet<(u64, u64)>,
     id: Uuid,
     needle: String,
     end: Instant,
@@ -109,14 +116,21 @@ struct Search<'a> {
     next: AtomicUsize,
 }
 
-impl Search<'_> {
-    fn worker(&self) {
+impl<'a> Search<'a> {
+    fn new(id: Uuid, roots: &'a HashSet<(u64, u64)>) -> Self {
+        Self {
+            roots,
+            id,
+            needle: id.to_string(),
+            end: Instant::now() + SEARCH_BUDGET,
+            result: OnceLock::new(),
+            next: AtomicUsize::new(0),
+        }
+    }
+
+    fn worker(&self, profiles: &[Config]) {
         while self.result.get().is_none() {
-            let Some(c) = self
-                .registry
-                .profiles
-                .get(self.next.fetch_add(1, Ordering::Relaxed))
-            else {
+            let Some(c) = profiles.get(self.next.fetch_add(1, Ordering::Relaxed)) else {
                 return;
             };
             let outcome = match self.profile(c) {
@@ -169,7 +183,7 @@ impl Search<'_> {
             let meta = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
             match FileType::from_raw_mode(meta.st_mode) {
                 FileType::Directory => {
-                    if self.registry.roots.contains(&(meta.st_dev, meta.st_ino)) {
+                    if self.roots.contains(&(meta.st_dev, meta.st_ino)) {
                         continue;
                     }
                     let child = dir_at(dir, name)?;
