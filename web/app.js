@@ -1583,7 +1583,7 @@ async function accounts(params, ver, enter) {
         !next &&
         c.current &&
         !confirm(
-          "Disable " + c.label + " and clear it as the default account? Maintenance commands will need a new default.",
+          "Disable " + c.label + " and clear it as the default account? Maintenance commands and custom endpoints will need a new default.",
         )
       ) {
         enabled.checked = c.enabled;
@@ -1634,7 +1634,7 @@ async function accounts(params, ver, enter) {
       el("dl", {class: "facts"},
         datum("Routing checks", text(ready[c.readiness] || c.readiness, c.readiness === "ready" ? "" : "warn")),
         datum("Priority", c.priority ?? 0),
-        datum("Maintenance commands", defaultAccountControl),
+        datum("Maintenance and custom endpoints", defaultAccountControl),
         datum("Directory", el("div", {class: "actions"}, code(c.home),
           el("div", {class: "row"}, ib("Copy directory", "copy", () => copy(c.home)),
             ib("Edit directory", "pencil", () => editDirectory(c))))),

@@ -4,7 +4,7 @@
 
 The daemon checks the installed binary at startup and detects executable replacements. CCP also runs a local `--version` check before each managed AgY process starts, including when a wrapper stays in place. A failed check or different version blocks the command. CCP sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for managed launches and removes `AGY_CLI_VERSION_OVERRIDE`. It does not contact a release service to decide whether to launch. **Settings → Binary versions** shows the installed version and the requirement on a mismatch. Use **Refresh** after changing a package behind a wrapper.
 
-`ccp agy update` explicitly runs Google's updater with the enabled **Default** account and its proxy settings. **Installing any version other than 1.6.4 blocks subsequent managed AgY commands, including another update.** Restore the verified binary or install a CCP release that supports the new version.
+`ccp agy update` explicitly runs Google's updater with the enabled **Default** account. It uses the profile proxy unless you specify a [custom endpoint](#custom-gemini-endpoints). **Installing any version other than 1.6.4 blocks subsequent managed AgY commands, including another update.** Restore the verified binary or install a CCP release that supports the new version.
 
 ## Verifying an AgY upgrade
 
@@ -40,6 +40,14 @@ After binding, native listing uses only the selected process and preserves its p
 For model discovery, select a signed-in, enabled Antigravity profile and click **Set as default**. `ccp agy models` (or `agy models` via the launcher symlink) returns that profile's native catalog without advancing rotation or creating a session. Garcon uses this command for catalog discovery and its personal OAuth sign-in check. Changing the default account can take up to a minute to appear in Garcon's catalog cache. Other profiles may have different model entitlements. Successful discovery does not test ACP chat: a harness must skip in-band authentication when the managed server advertises an empty `authMethods` list.
 
 The bridge correlates successful `session/new` responses by request ID and records the returned **opaque** session ID and the requested cwd before exposing the reply. An unknown session, disabled/missing owner, wrong-profile load, or unavailable router is a refusal, never permission to start a replacement session. Native errors, permission requests and client replies stay on the original stdio protocol; launcher diagnostics go to stderr. Frames must be newline-delimited UTF-8 JSON-RPC 2.0, at most 8 MiB, with at most 1024 outstanding requests. Sign in before connecting: the bridge advertises no in-band authentication methods and rejects `authenticate`. This keeps the harness from running a raw terminal login against the desktop identity. Forks, storage overrides and API-key/ADC authentication are not managed launch modes. Disabling a profile refuses subsequent new/load/resume requests without terminating an active session.
+
+## Custom Gemini endpoints
+
+With a valid HTTP or HTTPS `GOOGLE_GEMINI_BASE_URL`, CCP uses the enabled **Default** Antigravity profile for every native command. This includes resumes. CCP keeps the caller's proxy, supplies the same storage flags and private runtime, and removes inherited `ANTIGRAVITY_GEMINI_DIR`, `ANTIGRAVITY_APP_DATA_DIR` and `ANTIGRAVITY_CONFIG_REL_DIR`. Keep the same default when reconnecting. Native AgY handles missing conversations and can start a fresh one. The [managed resume checks](#native-terminal-ui) apply when you remove the custom endpoint and its credentials.
+
+The URL alone does not select a Gemini API key. Supply `GEMINI_API_KEY` and choose the Gemini provider in AgY. For print, pass `--settings '{"modelProvider":"gemini"}'` or set that field in the profile's `.gemini/antigravity-cli/settings.json`. Custom ACP exposes the native authentication methods. Select `gemini-api-key` with `authenticate` before `session/new`.
+
+**Offline verification on Linux 1.6.4, 2026-12-27.** With two disposable profiles, a synthetic key and a loopback endpoint returning HTTP 400, both `ccp agy --no-server --settings '{"modelProvider":"gemini"}' --print-timeout 7s --print hello` and `ccp agy acp --disable-telemetry` sent a `streamGenerateContent` request to the configured endpoint. The ACP client initialized, authenticated with `gemini-api-key`, opened a session and sent a prompt. Only the Default profile acquired conversation storage. The test verified request delivery and file locations. It did not test a paid response, OAuth renewal or authenticated restore.
 
 ## Native terminal UI
 

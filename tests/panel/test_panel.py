@@ -176,6 +176,7 @@ class Panel(unittest.TestCase):
             enabled = page.get_by_role("checkbox",name="Enable profile",exact=True)
             expect(enabled).to_have_accessible_description("Disabling this profile blocks new chats and resumes. Chats already running are not stopped.")
             enabled.check()
+            expect(page.get_by_text("Maintenance and custom endpoints", exact=True)).to_be_visible()
             expect(page.get_by_role("button",name="Set as default")).to_be_enabled()
             page.get_by_role("button",name="Set as default").focus()
             page.keyboard.press("Enter")
