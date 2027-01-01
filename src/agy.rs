@@ -18,7 +18,7 @@ pub mod discovery;
 pub const APP_DIR: &str = "antigravity-cli";
 // The global storage flags are undocumented. Recheck docs/antigravity.md
 // against a candidate build before changing the admitted version.
-pub const VERIFIED_VERSION: &str = "1.6.4";
+pub const VERIFIED_VERSION: &str = "1.6.7";
 
 pub fn require_version(version: &str) -> Result<()> {
     if version != VERIFIED_VERSION {
@@ -295,7 +295,7 @@ impl Runtime {
                 .arg(APP_DIR)
                 .args(&args[end..]);
         } else {
-            // AgY 1.6.4 accepts these undocumented global flags only with
+            // AgY 1.6.7 accepts these undocumented global flags only with
             // underscores. They must precede subcommands such as models.
             let mut root = OsString::from("--gemini_dir=");
             root.push(gemini);

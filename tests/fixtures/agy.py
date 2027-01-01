@@ -7,7 +7,7 @@ import sys
 
 args = sys.argv[1:]
 if args == ["--version"]:
-    print("1.6.4")
+    print("1.6.7")
     sys.exit()
 if args[:1] == ["acp"]:
     assert args[-4] == "--gemini-dir" and args[-2:] == ["--app-data-dir", "antigravity-cli"], args
@@ -127,7 +127,7 @@ for line in sys.stdin:
         continue
     params = r.get("params", {})
     if r["method"] == "initialize":
-        result = {"protocolVersion": 1, "agentInfo":{"name":"fixture","version":"1.6.4"},
+        result = {"protocolVersion": 1, "agentInfo":{"name":"fixture","version":"1.6.7"},
                   "agentCapabilities":{"loadSession":True,"sessionCapabilities":{"resume":{},"list":{},"close":{}},
                   "promptCapabilities":{"image":True,"embeddedContext":True}}, "authMethods": [{"id": "terminal-login"}]}
         if (home/"incompatible-acp").exists():

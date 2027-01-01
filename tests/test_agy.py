@@ -180,7 +180,7 @@ class Antigravity(unittest.TestCase):
         binary.write_text("""#!/usr/bin/env python3
 import json, pathlib, sys
 if sys.argv[1:] == ["--version"]:
-    print("1.6.4")
+    print("1.6.7")
     sys.exit()
 with pathlib.Path("attempts").open("a") as out:
     print(json.dumps(sys.argv[1:]), file=out)
@@ -443,7 +443,7 @@ sys.exit("flags provided but not defined: -gemini_dir")
                     time.sleep(.02)
                 binary = self.s.root/"bin/agy"
                 replacement = binary.with_suffix(".new")
-                replacement.write_text(binary.read_text().replace('print("1.6.4")','print("not AgY")'))
+                replacement.write_text(binary.read_text().replace('print("1.6.7")','print("not AgY")'))
                 replacement.chmod(0o700)
                 replacement.replace(binary)
             finally:
@@ -668,21 +668,21 @@ sys.exit("flags provided but not defined: -gemini_dir")
         self.s.api("PUT", "current/agy", {"config_id":b["id"]})
         fake = self.s.root/"bin/agy"
         original = fake.read_text()
-        self.s.env.update(AGY_CLI_VERSION_OVERRIDE="1.6.4", AGY_CLI_DISABLE_AUTO_UPDATE="false")
-        for version in ("1.6.1", "1.6.3", "1.6.5", "1.6.40", "1.6.4-rc.1", "1.6.4+local", "unknown"):
+        self.s.env.update(AGY_CLI_VERSION_OVERRIDE="1.6.7", AGY_CLI_DISABLE_AUTO_UPDATE="false")
+        for version in ("1.6.1", "1.6.4", "1.6.6", "1.6.8", "1.6.70", "1.6.7-rc.1", "1.6.7+local", "unknown"):
             with self.subTest(version=version):
-                fake.write_text(original.replace("1.6.4", version))
+                fake.write_text(original.replace("1.6.7", version))
                 report = self.s.api("GET", "versions")[1]["agy"]
-                self.assertEqual(report, {"version":version, "supported":False, "required_version":"1.6.4"})
+                self.assertEqual(report, {"version":version, "supported":False, "required_version":"1.6.7"})
                 p = self.s.cli("agy")
                 self.assertNotEqual(p.returncode, 0)
-                self.assertIn("1.6.4", p.stderr)
+                self.assertIn("1.6.7", p.stderr)
                 self.assertIn("undocumented storage flags", p.stderr)
         for args in [("agy", "acp"), ("agy", "models"), ("agy", "update"),
                      ("agy", "-p", "hi"), ("login", str(a["id"]))]:
             p = self.s.cli(*args)
             self.assertNotEqual(p.returncode, 0)
-            self.assertIn("1.6.4", p.stderr)
+            self.assertIn("1.6.7", p.stderr)
         for c in (a, b):
             self.assertFalse((Path(c["home"])/"last-run").exists())
         fake.write_text(original)
@@ -694,14 +694,14 @@ sys.exit("flags provided but not defined: -gemini_dir")
         self.s.api("PUT", "current/agy", {"config_id":c["id"]})
         fake = self.s.root/"bin/agy"
         version = fake.with_name("version")
-        version.write_text("1.6.4")
-        fake.write_text(fake.read_text().replace('print("1.6.4")',
+        version.write_text("1.6.7")
+        fake.write_text(fake.read_text().replace('print("1.6.7")',
             'print(Path(__file__).with_name("version").read_text())'))
         self.assertTrue(self.s.api("GET", "versions")[1]["agy"]["supported"])
         version.write_text("1.7.0")
         p = self.s.cli("agy", "models")
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("1.6.4", p.stderr)
+        self.assertIn("1.6.7", p.stderr)
         self.assertEqual(self.s.api("POST",f"accounts/{c['id']}/identity",{})[1]["state"], "unavailable")
         self.assertFalse((Path(c["home"])/"last-run").exists())
         self.assertFalse(self.s.api("POST","versions",{})[1]["agy"]["supported"])
@@ -848,7 +848,7 @@ sys.exit("flags provided but not defined: -gemini_dir")
         good = self.wait_quota(c, "fresh")
         calls = Path(c["home"])/"usage-calls"
         self.assertEqual(len(calls.read_text().splitlines()), 1)
-        exe.write_text(exe.read_text().replace('print("1.6.4")', 'print("1.6.5")'))
+        exe.write_text(exe.read_text().replace('print("1.6.7")', 'print("1.6.8")'))
         self.assertFalse(self.s.api("GET", "accounts?tool=agy")[1]["supported"])
         self.allow_retry(c)
         self.assertEqual(self.refresh_quota(c), 1)
